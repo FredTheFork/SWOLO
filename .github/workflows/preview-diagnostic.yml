@@ -1,0 +1,18 @@
+name: Temporary preview routing diagnostic
+on: [push]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Probe uncredentialled preview root
+        shell: bash
+        run: |
+          status=$(curl -sS --max-time 25 -o response.txt -w '%{http_code}' 'https://8000-io4zo4s7ekksj7n02kt3u.e2b.app/' || true)
+          echo "Unauthenticated preview root returned HTTP ${status}"
+          if [ "$status" != "404" ]; then
+            echo "::error::Unauthenticated preview root returned HTTP ${status}; expected 404 from the gate"
+            head -c 400 response.txt || true
+            exit 1
+          fi
