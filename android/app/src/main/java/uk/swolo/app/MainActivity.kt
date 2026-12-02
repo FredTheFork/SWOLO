@@ -3,6 +3,7 @@ package uk.swolo.app
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,7 +28,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaterialTheme { App() } } }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { SWOLOTheme { App() } } }
 }
 class ApiHttpException(val status: Int, message: String) : IllegalStateException(message)
 class Api {
@@ -79,8 +80,12 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
     if (token.isEmpty()) {
         var base by remember { mutableStateOf(api.base) }; var email by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }
         var username by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var register by remember { mutableStateOf(false) }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("SWOLO", style = MaterialTheme.typography.headlineLarge); Text("Connect with your fitness community")
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = SwoloSpacing.screen, vertical = SwoloSpacing.xxl), verticalArrangement = Arrangement.spacedBy(SwoloSpacing.lg)) {
+            Column(verticalArrangement = Arrangement.spacedBy(SwoloSpacing.sm)) {
+                Text("SWOLO", style = MaterialTheme.typography.displayLarge, color = MaterialTheme.colorScheme.secondary)
+                Text(if (register) "Make your place in the community." else "Move together. Stay accountable.", style = MaterialTheme.typography.headlineMedium)
+                Text("A calmer way to find your people, show up, and keep moving.", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             OutlinedTextField(base, { base = it }, label = { Text("API address") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(email, { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
@@ -88,15 +93,15 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
                 OutlinedTextField(username, { username = it }, label = { Text("Username") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(name, { name = it }, label = { Text("Display name") }, modifier = Modifier.fillMaxWidth())
             }
-            Button(enabled = !busy, onClick = { run {
+            Button(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !busy, onClick = { run {
                 api.base = base
                 val body = JSONObject().put("email", email).put("password", password)
                 if (register) body.put("username", username).put("display_name", name)
                 val response = api.request(if (register) "/v1/auth/register" else "/v1/auth/login", "POST", body) as JSONObject
                 api.accountId = response.getJSONObject("user").getString("id"); check(api.accountId.isNotBlank()) { "Invalid sign-in response" }; api.token = response.getString("access_token"); token = api.token; refresh()
             } }) { Text(if (register) "Create account" else "Sign in") }
-            TextButton(onClick = { register = !register }) { Text(if (register) "Already have an account? Sign in" else "Create an account") }
-            Text("Development preview. Use only a trusted backend; production requires HTTPS.", style = MaterialTheme.typography.bodySmall)
+            TextButton(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), onClick = { register = !register }) { Text(if (register) "Already have an account? Sign in" else "Create an account") }
+            Text("Development preview. Use only a trusted backend; production requires HTTPS.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     } else {
         var tab by remember { mutableIntStateOf(0) }; var creating by remember { mutableStateOf(false) }
@@ -156,11 +161,16 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
             requests = (api.request("/v1/follow-requests") as JSONArray).toList()
             blocks = (api.request("/v1/blocks") as JSONArray).toList()
         }
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Feed", "Clubs", "Events", "People", "Account", "Notifications").forEachIndexed { index, title -> TextButton(enabled = !busy, onClick = { tab = index; if (index == 3) run { reloadPeople() }; if (index == 4) run { profile = api.request("/v1/me") as JSONObject }; if (index == 5) run { notifications = (api.request("/v1/notifications") as JSONArray).toList() } }) { Text(title) } }
-                TextButton(enabled = !busy, onClick = { confirmLogout = true }) { Text("Sign out") }
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(horizontal = SwoloSpacing.md)) {
+            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 3.dp, shape = MaterialTheme.shapes.medium) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = SwoloSpacing.sm, vertical = SwoloSpacing.xs), horizontalArrangement = Arrangement.spacedBy(SwoloSpacing.xs), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("Feed", "Clubs", "Events", "People", "Account", "Notifications").forEachIndexed { index, title ->
+                        FilterChip(selected = tab == index, onClick = { tab = index; if (index == 3) run { reloadPeople() }; if (index == 4) run { profile = api.request("/v1/me") as JSONObject }; if (index == 5) run { notifications = (api.request("/v1/notifications") as JSONArray).toList() } }, label = { Text(title) }, enabled = !busy)
+                    }
+                    TextButton(enabled = !busy, onClick = { confirmLogout = true }) { Text("Sign out") }
+                }
             }
+            Spacer(Modifier.height(SwoloSpacing.md))
             if (tab < 3) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { creating = true }, enabled = !busy) { Text("Create") }

@@ -1,4 +1,81 @@
 import SwiftUI
+import UIKit
+
+private extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(red: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255, blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+    }
+}
+
+private extension Color {
+    init(light: UInt32, dark: UInt32) {
+        self.init(uiColor: UIColor { traits in UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light) })
+    }
+}
+
+enum SwoloColors {
+    static let canvas = Color(light: 0xF7F5F0, dark: 0x0E1B1E)
+    static let card = Color(light: 0xFFFBF7, dark: 0x17282C)
+    static let grouped = Color(light: 0xE9E5DE, dark: 0x20363A)
+    static let primary = Color(light: 0xE95768, dark: 0xFF7180)
+    static let primaryPressed = Color(light: 0xC83D53, dark: 0xE95768)
+    static let deep = Color(light: 0x123E45, dark: 0xB9E0D8)
+    static let text = Color(light: 0x172126, dark: 0xF4F4EF)
+    static let secondaryText = Color(light: 0x586467, dark: 0xB7C3C1)
+    static let border = Color(light: 0xD7D4CC, dark: 0x385055)
+    static let success = Color(light: 0x2F8067, dark: 0x65C7A4)
+    static let warning = Color(light: 0xB66B21, dark: 0xF0B66A)
+    static let error = Color(light: 0xB73748, dark: 0xFF8992)
+    static let inverse = Color(light: 0x172126, dark: 0xF4F4EF)
+}
+
+enum SwoloType {
+    static let display = Font.system(.largeTitle, design: .rounded).weight(.bold)
+    static let screenTitle = Font.system(.title2, design: .rounded).weight(.bold)
+    static let sectionTitle = Font.system(.headline, design: .rounded).weight(.semibold)
+    static let body = Font.body
+    static let supporting = Font.subheadline
+    static let caption = Font.caption
+    static let label = Font.system(.subheadline, design: .rounded).weight(.semibold)
+}
+
+struct SwoloPrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(SwoloType.label)
+            .foregroundStyle(Color.white)
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(SwoloColors.primary.opacity(configuration.isPressed ? 0.82 : 1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.easeOut(duration: 0.16), value: configuration.isPressed)
+    }
+}
+
+struct SwoloSecondaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(SwoloType.label)
+            .foregroundStyle(SwoloColors.deep)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(SwoloColors.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(SwoloColors.border, lineWidth: 1))
+            .opacity(configuration.isPressed ? 0.7 : 1)
+    }
+}
+
+extension View {
+    func swoloCard() -> some View {
+        padding(16)
+            .background(SwoloColors.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(SwoloColors.border, lineWidth: 1))
+    }
+
+    func swoloList() -> some View {
+        listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(SwoloColors.canvas)
+    }
+}
 
 @main struct SWOLOApp: App {
     @StateObject private var api = API()
@@ -59,7 +136,10 @@ struct RootView: View {
     @EnvironmentObject var api: API
     var body: some View {
         Group { if api.token.isEmpty { LoginView() } else { HomeView() } }
-            .overlay(alignment: .bottom) { if api.busy { ProgressView().padding().background(.regularMaterial).cornerRadius(12) } }
+            .font(SwoloType.body)
+            .tint(SwoloColors.primary)
+            .background(SwoloColors.canvas.ignoresSafeArea())
+            .overlay(alignment: .bottom) { if api.busy { ProgressView().tint(SwoloColors.primary).padding(.horizontal, 20).padding(.vertical, 12).background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.12), radius: 12, y: 6) } }
             .alert("Request failed", isPresented: Binding(get: { !api.error.isEmpty }, set: { if !$0 { api.error = "" } })) { Button("OK") { api.error = "" } } message: { Text(api.error) }
     }
 }
@@ -71,26 +151,48 @@ struct LoginView: View {
     @State private var name = ""
     @State private var register = false
     var body: some View {
-        NavigationStack { Form {
-            Section("Connect with your fitness community") {
-                TextField("API address", text: $api.base).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
-                TextField("Email", text: $email).textInputAutocapitalization(.never).keyboardType(.emailAddress).autocorrectionDisabled()
-                SecureField("Password", text: $password)
-                if register { TextField("Username", text: $username).textInputAutocapitalization(.never).autocorrectionDisabled(); TextField("Display name", text: $name) }
-                Button(register ? "Create account" : "Sign in") {
-                    api.run {
-                        var body: [String: Any] = ["email":email,"password":password]
-                        if register { body["username"] = username; body["display_name"] = name }
-                        let result = try await api.request(register ? "/v1/auth/register" : "/v1/auth/login", method: "POST", body: body) as? [String: Any]
-                        guard let token = result?["access_token"] as? String, let account = result?["user"] as? [String: Any], let id = account["id"] as? String, !id.isEmpty else { throw ApiError.message("Invalid sign-in response") }
-                        api.accountID = id; api.token = token
-                        try await api.refresh()
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("SWOLO").font(SwoloType.display).foregroundStyle(SwoloColors.deep)
+                        Text(register ? "Make your place in the community." : "Move together. Stay accountable.").font(SwoloType.screenTitle).foregroundStyle(SwoloColors.text)
+                        Text("A calmer way to find your people, show up, and keep moving.").font(SwoloType.body).foregroundStyle(SwoloColors.secondaryText)
                     }
-                }.disabled(api.busy)
-                Button(register ? "Already have an account? Sign in" : "Create an account") { register.toggle() }
-            }
-            Section { Text("Development preview. Use only a trusted backend; production requires HTTPS.").font(.footnote).foregroundStyle(.secondary) }
-        }.navigationTitle("SWOLO") }
+                    VStack(alignment: .leading, spacing: 14) {
+                        Text("Your account").font(SwoloType.sectionTitle).foregroundStyle(SwoloColors.text)
+                        Text("Email").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                        TextField("you@example.com", text: $email).textInputAutocapitalization(.never).keyboardType(.emailAddress).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                        Text("Password").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                        SecureField("At least 8 characters", text: $password).textFieldStyle(.roundedBorder)
+                        if register {
+                            Text("Username").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                            TextField("your_username", text: $username).textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                            Text("Display name").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                            TextField("How people know you", text: $name).textFieldStyle(.roundedBorder)
+                        }
+                    }.swoloCard()
+                    Button(register ? "Create account" : "Sign in") {
+                        api.run {
+                            var body: [String: Any] = ["email":email,"password":password]
+                            if register { body["username"] = username; body["display_name"] = name }
+                            let result = try await api.request(register ? "/v1/auth/register" : "/v1/auth/login", method: "POST", body: body) as? [String: Any]
+                            guard let token = result?["access_token"] as? String, let account = result?["user"] as? [String: Any], let id = account["id"] as? String, !id.isEmpty else { throw ApiError.message("Invalid sign-in response") }
+                            api.accountID = id; api.token = token
+                            try await api.refresh()
+                        }
+                    }.buttonStyle(SwoloPrimaryButtonStyle()).disabled(api.busy)
+                    Button(register ? "Already have an account? Sign in" : "Create an account") { register.toggle() }.buttonStyle(SwoloSecondaryButtonStyle())
+                    DisclosureGroup("Developer connection") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("API address").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                            TextField("Backend address", text: $api.base).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled().textFieldStyle(.roundedBorder)
+                            Text("Use only a trusted backend. Production connections must use HTTPS.").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                        }.padding(.top, 8)
+                    }.foregroundStyle(SwoloColors.deep)
+                }.padding(.horizontal, 20).padding(.vertical, 32)
+            }.background(SwoloColors.canvas.ignoresSafeArea()).navigationBarHidden(true)
+        }
     }
 }
 struct HomeView: View {
@@ -101,34 +203,35 @@ struct HomeView: View {
         TabView {
             NavigationStack { List {
                 NavigationLink("Local post drafts") { DraftsView() }
-                if api.posts.isEmpty { Text("No posts yet. Start the conversation.").foregroundStyle(.secondary) }
-                ForEach(api.posts.indices, id: \.self) { i in let post = api.posts[i]; VStack(alignment: .leading, spacing: 8) {
-                    Text((post["author"] as? [String: Any]).map { text($0,"display_name") } ?? "Member").font(.headline)
-                    Text(text(post,"content")); HStack { Text("\(post["likes"] as? Int ?? 0) likes").foregroundStyle(.secondary); Spacer(); Button("Like") { api.run { _ = try await api.request("/v1/posts/\(text(post,"id"))/like", method:"POST"); try await api.refresh() } } }
-                }.padding(.vertical, 4) }
-            }.navigationTitle("Community").toolbar { ToolbarItem(placement:.primaryAction) { Button("New post") { sheet = "post" } }; ToolbarItem(placement:.secondaryAction) { SignOutButton() } }.refreshable { api.run { try await api.refresh() } } }
+                if api.posts.isEmpty { Text("No posts yet. Start the conversation.").foregroundStyle(SwoloColors.secondaryText) }
+                ForEach(api.posts.indices, id: \.self) { i in let post = api.posts[i]; VStack(alignment: .leading, spacing: 10) {
+                    HStack { Text((post["author"] as? [String: Any]).map { text($0,"display_name") } ?? "Member").font(SwoloType.sectionTitle); Spacer(); Image(systemName: "ellipsis") .foregroundStyle(SwoloColors.secondaryText) }
+                    Text(text(post,"content")).font(SwoloType.body)
+                    HStack { Label("\(post["likes"] as? Int ?? 0)", systemImage: "heart").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText); Spacer(); Button("Like", systemImage: "heart") { api.run { _ = try await api.request("/v1/posts/\(text(post,"id"))/like", method:"POST"); try await api.refresh() } }.buttonStyle(.borderless) }
+                }.swoloCard().padding(.vertical, 4) }
+            }.swoloList().navigationTitle("Community").toolbar { ToolbarItem(placement:.primaryAction) { Button("New post", systemImage: "plus") { sheet = "post" } }; ToolbarItem(placement:.secondaryAction) { SignOutButton() } }.refreshable { api.run { try await api.refresh() } } }
                 .tabItem { Label("Feed", systemImage:"house") }
             NavigationStack { List {
-                if api.clubs.isEmpty { Text("No clubs yet.").foregroundStyle(.secondary) }
-                ForEach(api.clubs.indices, id:\.self) { i in let club = api.clubs[i]; VStack(alignment:.leading, spacing:6) {
-                    Text(text(club,"name")).font(.headline); Text(text(club,"description")); Text(text(club,"location_general")).foregroundStyle(.secondary)
+                if api.clubs.isEmpty { Text("No clubs yet.").foregroundStyle(SwoloColors.secondaryText) }
+                ForEach(api.clubs.indices, id:\.self) { i in let club = api.clubs[i]; VStack(alignment:.leading, spacing:10) {
+                    HStack { Text(text(club,"name")).font(SwoloType.sectionTitle); Spacer(); Image(systemName: "person.3.fill").foregroundStyle(SwoloColors.deep) }; Text(text(club,"description")).font(SwoloType.body); if !text(club,"location_general").isEmpty { Label(text(club,"location_general"), systemImage: "mappin.and.ellipse").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText) }
                     if let membership = club["membership"] as? String {
-                        Text("Member · \(membership)").font(.caption)
+                        Text("Member · \(membership)").font(SwoloType.caption)
                         if membership == "owner" || membership == "admin" { NavigationLink("Membership requests") { ClubRequestsView(clubID:text(club,"id")) } }
                         if membership == "owner" { NavigationLink("Offer club ownership") { ClubTransferMembersView(clubID:text(club,"id")) } }
-                    } else if text(club,"membership_status") == "pending" { Text("Membership request pending").font(.caption) }
+                    } else if text(club,"membership_status") == "pending" { Text("Membership request pending").font(SwoloType.caption) }
                     else { Button("Join / request") { api.run { let result = try await api.request("/v1/clubs/\(text(club,"id"))/join", method:"POST") as? [String:Any]; if text(result ?? [:],"status") == "pending" { api.error = "Request submitted; an administrator must approve it." }; try await api.refresh() } } }
-                }.padding(.vertical,4) }
-            }.navigationTitle("Clubs").toolbar { Button("New club") { sheet = "club" } }.refreshable { api.run { try await api.refresh() } } }.tabItem { Label("Clubs",systemImage:"person.3") }
+                }.swoloCard().padding(.vertical,4) }
+            }.swoloList().navigationTitle("Clubs").toolbar { Button("New club", systemImage: "plus") { sheet = "club" } }.refreshable { api.run { try await api.refresh() } } }.tabItem { Label("Clubs",systemImage:"person.3") }
             NavigationStack { List {
-                if api.events.isEmpty { Text("No events yet.").foregroundStyle(.secondary) }
-                ForEach(api.events.indices,id:\.self) { i in let event = api.events[i]; VStack(alignment:.leading,spacing:6) {
-                    Text(text(event,"title")).font(.headline); Text(text(event,"description")); Text("\(text(event,"starts_at")) · \(text(event,"location_general"))").font(.caption)
-                    Text("\(event["confirmed_count"] as? Int ?? 0) confirmed").font(.caption)
+                if api.events.isEmpty { Text("No events yet.").foregroundStyle(SwoloColors.secondaryText) }
+                ForEach(api.events.indices,id:\.self) { i in let event = api.events[i]; VStack(alignment:.leading,spacing:10) {
+                    HStack { Text(text(event,"title")).font(SwoloType.sectionTitle); Spacer(); Image(systemName: "calendar").foregroundStyle(SwoloColors.primary) }; Text(text(event,"description")).font(SwoloType.body); Label("\(text(event,"starts_at")) · \(text(event,"location_general"))", systemImage: "clock").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                    Text("\(event["confirmed_count"] as? Int ?? 0) confirmed").font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
                     if let status = event["registration"] as? String, status != "cancelled" { HStack { Text(status.capitalized); Button("Cancel") { cancellationEvent = event }.disabled(api.busy) } }
                     else { Button("Register") { api.run { _ = try await api.request("/v1/events/\(text(event,"id"))/register",method:"POST"); try await api.refresh() } } }
-                }.padding(.vertical,4) }
-            }.navigationTitle("Events").toolbar { Button("New event") { sheet = "event" } }.refreshable { api.run { try await api.refresh() } } }.tabItem { Label("Events",systemImage:"calendar") }
+                }.swoloCard().padding(.vertical,4) }
+            }.swoloList().navigationTitle("Events").toolbar { Button("New event", systemImage: "plus") { sheet = "event" } }.refreshable { api.run { try await api.refresh() } } }.tabItem { Label("Events",systemImage:"calendar") }
             NavigationStack { PeopleView() }.tabItem { Label("People", systemImage:"person.2") }
             NavigationStack { AccountView() }.tabItem { Label("Account", systemImage:"person.crop.circle") }
         }.task { api.run { try await api.refresh() } }
@@ -158,7 +261,7 @@ struct CreateView: View {
             TextField("Description",text:$description,axis:.vertical); TextField("Town or general area",text:$location)
             if kind == "event" { DatePicker("Start",selection:$date); TextField("Capacity (optional)",text:$capacity).keyboardType(.numberPad) }
         }
-    }.navigationTitle("New \(kind)").toolbar {
+    }.swoloList().navigationTitle("New \(kind)").toolbar {
         ToolbarItem(placement:.cancellationAction) { Button("Cancel", action:dismiss) }
         ToolbarItem(placement:.confirmationAction) { Button(kind == "post" ? "Save draft" : "Publish") { api.run {
             var body:[String:Any]
@@ -198,7 +301,7 @@ struct AccountView: View {
                     Toggle("Hide from people discovery", isOn: $restrictDiscovery)
                     Button("Save profile") { api.run {
                         _ = try await api.request("/v1/me", method: "PUT", body: ["display_name":name,"bio":bio,"location_general":location,"is_private":isPrivate,"show_location":showLocation,"restrict_discovery":restrictDiscovery])
-                    } }.disabled(api.busy)
+                    }.buttonStyle(SwoloPrimaryButtonStyle()).disabled(api.busy)
                 }
                 Section("Account") {
                     NavigationLink("Notifications") { NotificationsView() }
@@ -211,7 +314,7 @@ struct AccountView: View {
                     } }.disabled(api.busy)
                 }
             } else { Text("Loading profile…") }
-        }.navigationTitle("Account").task {
+        }.swoloList().navigationTitle("Account").task {
             api.run {
                 let result = try await api.request("/v1/me") as? [String: Any] ?? [:]
                 name = text(result,"display_name"); bio = text(result,"bio"); location = text(result,"location_general"); isPrivate = result["is_private"] as? Bool ?? false; showLocation = result["show_location"] as? Bool ?? false; restrictDiscovery = result["restrict_discovery"] as? Bool ?? false; loaded = true
@@ -230,7 +333,7 @@ struct AccountView: View {
                         }
                     }.disabled(confirmation != "DELETE" || password.isEmpty || api.busy)
                 }
-            }.navigationTitle("Delete account").toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { password = ""; confirmation = ""; deleting = false } } } }
+            }.swoloList().navigationTitle("Delete account").toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { password = ""; confirmation = ""; deleting = false } } } }
         }
     }
 }
@@ -252,7 +355,7 @@ struct PeopleView: View {
         List {
             if !loaded { Text("Loading people…") }
             Section("Follow requests") {
-                if requests.isEmpty && loaded { Text("No follow requests").foregroundStyle(.secondary) }
+                if requests.isEmpty && loaded { Text("No follow requests").foregroundStyle(SwoloColors.secondaryText) }
                 ForEach(requests.indices, id: \.self) { i in
                     let person = requests[i]
                     HStack { Text(text(person,"display_name")); Spacer(); Button("Approve") { api.run {
@@ -261,11 +364,11 @@ struct PeopleView: View {
                 }
             }
             Section("Discover people") {
-                if people.isEmpty && loaded { Text("No people found").foregroundStyle(.secondary) }
+                if people.isEmpty && loaded { Text("No people found").foregroundStyle(SwoloColors.secondaryText) }
                 ForEach(people.indices, id: \.self) { i in
                     let person = people[i]
                     VStack(alignment:.leading,spacing:5) {
-                        Text(text(person,"display_name")).font(.headline); Text("@\(text(person,"username"))").foregroundStyle(.secondary)
+                        Text(text(person,"display_name")).font(SwoloType.sectionTitle); Text("@\(text(person,"username"))").foregroundStyle(SwoloColors.secondaryText)
                         if !text(person,"location_general").isEmpty { Text(text(person,"location_general")) }
                         HStack {
                             let status = text(person,"following_status")
@@ -278,14 +381,14 @@ struct PeopleView: View {
                 }
             }
             Section("Blocked accounts") {
-                if blocks.isEmpty && loaded { Text("No blocked accounts").foregroundStyle(.secondary) }
+                if blocks.isEmpty && loaded { Text("No blocked accounts").foregroundStyle(SwoloColors.secondaryText) }
                 ForEach(blocks.indices, id: \.self) { i in let person = blocks[i]
                     HStack { Text(text(person,"display_name")); Spacer(); Button("Unblock") { api.run {
                         _ = try await api.request("/v1/people/\(text(person,"id"))/block", method:"DELETE"); try await reload()
                     } } }
                 }
             }
-        }.navigationTitle("People").task { api.run { try await reload() } }
+        }.swoloList().navigationTitle("People").task { api.run { try await reload() } }
         .refreshable { api.run { try await reload() } }
         .confirmationDialog("Block this account? Both follow relationships will be removed.", isPresented: Binding(get:{ pendingBlock != nil },set:{ if !$0 { pendingBlock = nil } }), titleVisibility:.visible) {
             Button("Block", role:.destructive) { if let person = pendingBlock { api.run {
@@ -305,16 +408,16 @@ struct NotificationsView: View {
     var body: some View {
         List {
             if !loaded { Text("Loading notifications…") }
-            if loaded && notifications.isEmpty { Text("No notifications").foregroundStyle(.secondary) }
+            if loaded && notifications.isEmpty { Text("No notifications").foregroundStyle(SwoloColors.secondaryText) }
             ForEach(notifications.indices, id: \.self) { i in let item = notifications[i]
                 VStack(alignment:.leading, spacing:5) {
-                    Text(text(item,"title")).font(.headline); Text(text(item,"body")); Text(text(item,"created_at")).font(.caption).foregroundStyle(.secondary)
+                    Text(text(item,"title")).font(SwoloType.sectionTitle); Text(text(item,"body")); Text(text(item,"created_at")).font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
                     if !(item["is_read"] as? Bool ?? false) { Button("Mark as read") { api.run {
                         _ = try await api.request("/v1/notifications/\(text(item,"id"))/read",method:"POST"); try await reload()
                     } } }
                 }.padding(.vertical,4)
             }
-        }.navigationTitle("Notifications").task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
+        }.swoloList().navigationTitle("Notifications").task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
     }
 }
 
@@ -327,13 +430,13 @@ struct ClubRequestsView: View {
     var body: some View {
         List {
             if !loaded { Text("Loading requests…") }
-            if loaded && requests.isEmpty { Text("No membership requests").foregroundStyle(.secondary) }
+            if loaded && requests.isEmpty { Text("No membership requests").foregroundStyle(SwoloColors.secondaryText) }
             ForEach(requests.indices, id: \.self) { i in let person = requests[i]
                 HStack { Text(text(person,"display_name")); Spacer(); Button("Approve") { api.run {
                     _ = try await api.request("/v1/clubs/\(clubID)/members/\(text(person,"id"))/approve",method:"POST"); try await reload(); try await api.refresh()
                 } } }
             }
-        }.navigationTitle("Membership requests").task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
+        }.swoloList().navigationTitle("Membership requests").task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
     }
 }
 
@@ -376,15 +479,15 @@ struct DraftsView: View {
     }
     var body: some View {
         List {
-            Section { Text("Drafts are stored on this device. Submit or retry while signed in; nothing is confirmed until the server responds. Posts submitted here are public.").font(.footnote) }
+            Section { Text("Drafts are stored on this device. Submit or retry while signed in; nothing is confirmed until the server responds. Posts submitted here are public.").font(SwoloType.caption) }
             if !loaded { Text("Loading drafts…") }
-            if loaded && drafts.isEmpty { Text("No local drafts").foregroundStyle(.secondary) }
+            if loaded && drafts.isEmpty { Text("No local drafts").foregroundStyle(SwoloColors.secondaryText) }
             ForEach(drafts) { draft in
                 VStack(alignment:.leading,spacing:6) {
                     Text(draft.content)
                     Text(draft.state == "confirmed" ? "Published · server confirmed" : draft.state == "draft" ? "Local draft · not sent" : draft.state == "sending" ? "Submission outcome unknown · retry safely" : draft.state == "conflict" ? "Needs attention · cannot retry this operation" : "Not confirmed · retry safely")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if !draft.error.isEmpty { Text(draft.error).font(.caption).foregroundStyle(.secondary) }
+                        .font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText)
+                    if !draft.error.isEmpty { Text(draft.error).font(SwoloType.caption).foregroundStyle(SwoloColors.secondaryText) }
                     HStack {
                         if draft.state == "draft" { Button("Edit") { editing = draft } }
                         if draft.state != "confirmed" && draft.state != "conflict" { Button(draft.state == "draft" ? "Submit" : "Retry") { api.run { try await send(draft) } }.disabled(api.busy) }
@@ -392,7 +495,7 @@ struct DraftsView: View {
                     }
                 }.padding(.vertical,4)
             }
-        }.navigationTitle("Local post drafts")
+        }.swoloList().navigationTitle("Local post drafts")
         .task { api.run { try reload() } }
         .sheet(item:$editing) { draft in DraftEditView(draft:draft,onSaved:{ try reload() }) }
         .confirmationDialog("Remove the local copy? An attempted post may already have been published and will not be deleted from the server.",isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible) {
@@ -431,7 +534,7 @@ struct ClubTransferMembersView: View {
     func reload() async throws { members = try await api.request("/v1/clubs/\(clubID)/members?offset=\(offset)") as? [[String:Any]] ?? [] }
     var body: some View {
         List {
-            Text("Choose an active member. They must accept before ownership changes. Events keep their existing organisers; deleting an organiser can still remove their events.").font(.footnote)
+            Text("Choose an active member. They must accept before ownership changes. Events keep their existing organisers; deleting an organiser can still remove their events.").font(SwoloType.caption)
             HStack {
                 if offset > 0 { Button("Previous members") { api.run { offset -= 100; try await reload() } }.disabled(api.busy) }
                 Button("Next members") { api.run { offset += 100; try await reload() } }.disabled(api.busy || offset >= 100000)
@@ -442,7 +545,7 @@ struct ClubTransferMembersView: View {
                     Button("Offer to \(text(person,"display_name")) (@\(text(person,"username")))") { selected = person }.disabled(api.busy)
                 }
             }
-        }.navigationTitle("Offer ownership")
+        }.swoloList().navigationTitle("Offer ownership")
         .task { api.run { try await reload() } }
         .refreshable { api.run { try await reload() } }
         .confirmationDialog("Offer ownership to \(text(selected ?? [:],"display_name"))? You remain owner until they accept.", isPresented:Binding(get:{ selected != nil },set:{ if !$0 { selected = nil } }), titleVisibility:.visible) {
@@ -463,12 +566,12 @@ struct ClubOwnershipOffersView: View {
     }
     var body: some View {
         List {
-            Text("Offers need an online decision. Ownership does not transfer event organisers or prevent all deletion of content.").font(.footnote)
-            if offers.isEmpty { Text("No pending offers").foregroundStyle(.secondary) }
+            Text("Offers need an online decision. Ownership does not transfer event organisers or prevent all deletion of content.").font(SwoloType.caption)
+            if offers.isEmpty { Text("No pending offers").foregroundStyle(SwoloColors.secondaryText) }
             ForEach(offers.indices,id:\.self) { index in
                 let offer = offers[index]
                 VStack(alignment:.leading) {
-                    Text(text(offer,"club_name")).font(.headline)
+                    Text(text(offer,"club_name")).font(SwoloType.sectionTitle)
                     if text(offer,"candidate_id") == api.accountID {
                         Text("You have been invited to become owner.")
                         HStack { Button("Review and accept") { accepting = offer }; Button("Decline") { api.run { try await act(offer,"decline") } } }.disabled(api.busy)
@@ -478,7 +581,7 @@ struct ClubOwnershipOffersView: View {
                     }
                 }
             }
-        }.navigationTitle("Ownership offers")
+        }.swoloList().navigationTitle("Ownership offers")
         .task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
         .confirmationDialog("Accept ownership of \(text(accepting ?? [:],"club_name"))? You will be responsible for managing this club.", isPresented:Binding(get:{ accepting != nil },set:{ if !$0 { accepting = nil } }),titleVisibility:.visible) {
             Button("Accept ownership") { if let offer = accepting { api.run { try await act(offer,"accept") } } }
@@ -499,22 +602,22 @@ struct MyRegistrationsView: View {
     }
     var body: some View {
         List {
-            Text("Online server status. Some event details may be unavailable. If a request loses its connection, refresh before trying again.").font(.footnote)
+            Text("Online server status. Some event details may be unavailable. If a request loses its connection, refresh before trying again.").font(SwoloType.caption)
             HStack {
                 if offset > 0 { Button("Previous") { api.run { offset -= 100; try await reload() } }.disabled(api.busy) }
                 Button("Next") { api.run { offset += 100; try await reload() } }.disabled(api.busy || offset >= 100000)
             }
-            if loaded && registrations.isEmpty { Text("No registrations on this page").foregroundStyle(.secondary) }
+            if loaded && registrations.isEmpty { Text("No registrations on this page").foregroundStyle(SwoloColors.secondaryText) }
             ForEach(registrations.indices, id:\.self) { index in
                 let item = registrations[index]
                 VStack(alignment:.leading,spacing:6) {
-                    Text(text(item,"title")).font(.headline)
-                    if let start = item["starts_at"] as? String { Text(start).font(.caption) }
+                    Text(text(item,"title")).font(SwoloType.sectionTitle)
+                    if let start = item["starts_at"] as? String { Text(start).font(SwoloType.caption) }
                     Text(text(item,"status").capitalized)
                     Button("Cancel registration",role:.destructive) { cancelling = item }.disabled(api.busy)
                 }
             }
-        }.navigationTitle("My registrations")
+        }.swoloList().navigationTitle("My registrations")
         .task { api.run { try await reload() } }
         .refreshable { api.run { try await reload() } }
         .confirmationDialog("Cancel this registration? A confirmed place may be offered to someone on the waitlist.",isPresented:Binding(get:{ cancelling != nil },set:{ if !$0 { cancelling = nil } }),titleVisibility:.visible) {
