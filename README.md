@@ -24,6 +24,10 @@ The seed creates activity categories only, no fictitious users or events, and is
 ## Admin
 Create an account through the app/API, then (from `backend/` with the venv activated) run `python -m app.grant_staff you@example.com --role moderator`. Open `http://localhost:8000/admin` and sign in. The operator command has full database access and must not be exposed publicly. Staff can list and mark reports resolved; this logs the decision but does **not** remove content, notify users or implement appeals. The UI is incomplete and requires MFA, stronger RBAC and hardened deployment before real operation.
 
+## Browser-based mobile testing
+
+For a **disposable, fake-data-only** Appetize backend and GitHub Codespaces setup, see [`docs/appetize-testing.md`](docs/appetize-testing.md). It uses a temporary capability URL and public forwarded port, not production security; anyone with the complete URL can use the prototype. The previous Arena preview address failed externally and should not be used. Native Appetize sessions and Codespaces forwarding remain unverified.
+
 ## Event registrations (development only)
 
 The server controls capacity and returns confirmed or waitlisted status; offline registration is not supported. **My registrations** in the Account screen lists the caller's active registrations and allows cancellation even when the event is no longer visible. Details of inaccessible events are redacted. The list is paginated in groups of 100 and requires a connection; if a cancellation response is lost, refresh to check server state. The native screens on this branch are uncompiled and untested.

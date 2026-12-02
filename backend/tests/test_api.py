@@ -592,3 +592,23 @@ def test_registrations_list_requires_auth_and_filters_other_accounts(client):
     assert item['title']=='Public group' and item['details_available'] is True and item['status']=='confirmed'
     assert client.get('/v1/me/registrations?offset=100',headers=member).json()==[]
     assert client.get('/v1/me/registrations?offset=-1',headers=member).status_code==422
+
+def test_preview_gateway_hides_unlisted_routes_and_allows_app_journey(client):
+    from app.preview_gateway import create_preview_app
+    key='a'*43
+    with TestClient(create_preview_app(app,key)) as preview:
+        for path in ['/health','/v1/people','/é/health',f'/{"b"*43}/health',f'/{key}/docs',f'/{key}/admin',f'/{key}/v1/admin/reports']:
+            r=preview.get(path)
+            assert r.status_code==404, (path,r.text)
+            assert r.headers['cache-control']=='no-store'
+        assert preview.get(f'/{key}/health').json()=={'status':'ok'}
+        response=preview.post(f'/{key}/v1/auth/register',json={'email':'preview@example.com','username':'preview','display_name':'Preview','password':'long-password-123'})
+        assert response.status_code==201, response.text
+        headers={'Authorization':'Bearer '+response.json()['access_token']}
+        for path in ('/v1/me','/v1/posts','/v1/clubs','/v1/events'):
+            assert preview.get(f'/{key}{path}',headers=headers).status_code==200
+
+def test_preview_rejects_short_or_unsafe_secrets():
+    from app.preview_gateway import create_preview_app
+    for invalid in ('','short','a'*42,'a'*43+'/'):
+        with pytest.raises(ValueError): create_preview_app(app,invalid)
