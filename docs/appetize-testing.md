@@ -6,7 +6,7 @@ The earlier Arena preview did not route reliably to Appetize (502 for the user; 
 
 ## Start a disposable server
 
-1. On GitHub, select the branch containing `backend/app/run_preview.py`. Click **Code → Codespaces → Create codespace on this branch**. You may need to enable Codespaces or accept usage/billing terms in GitHub. Start no service on a real database.
+1. On GitHub, select the branch containing `backend/app/run_preview.py`. Click **Code → Codespaces → Create codespace on this branch**. You may need to enable Codespaces or accept usage/billing terms in GitHub. The included devcontainer requests Python 3.11 and may take several minutes to start. Start no service on a real database.
 2. In the Codespaces terminal (at the repository root), run:
 
    ```bash

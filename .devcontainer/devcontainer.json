@@ -1,0 +1,11 @@
+{
+  "name": "SWOLO disposable demo",
+  "image": "mcr.microsoft.com/devcontainers/python:1-3.11-bookworm",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": {
+      "label": "SWOLO test API",
+      "onAutoForward": "silent"
+    }
+  }
+}
