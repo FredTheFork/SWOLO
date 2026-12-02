@@ -48,7 +48,7 @@ cd ios
 xcodebuild -project SWOLO.xcodeproj -scheme SWOLO -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 ```
 
-The default API address is `http://localhost:8000` for a simulator running on the same Mac. Enter an appropriate reachable HTTPS API address for a device; App Transport Security only permits local-network HTTP for development. Token is held in memory, not persisted; signing out clears it. The earlier merged revision compiled in hosted iOS CI; changes on this branch have not been built, and no simulator/device journey has been tested here.
+The default API address is `http://localhost:8000` for a simulator running on the same Mac. Enter an appropriate reachable HTTPS API address for a device; App Transport Security only permits local-network HTTP for development. Token is held in memory, not persisted; signing out clears it. The Appetize iOS simulator target built in hosted CI after explicitly setting supported platforms; no simulator or device journey has been tested. For Appetize, download the `SWOLO-iOS` artifact from [the successful run](https://github.com/FredTheFork/SWOLO/actions/runs/46894976633), unzip the outer GitHub artifact, and upload the inner `SWOLO-iOS-simulator.zip`.
 
 ## Android
 Open `android/` in Android Studio, install SDK 35 and run the `app` configuration on an emulator, or:
