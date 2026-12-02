@@ -139,6 +139,11 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
         var offersOpen by remember { mutableStateOf(false) }
         var ownershipOffers by remember { mutableStateOf(emptyList<JSONObject>()) }
         var acceptingOffer by remember { mutableStateOf<JSONObject?>(null) }
+        var registrationsOpen by remember { mutableStateOf(false) }
+        var registrations by remember { mutableStateOf(emptyList<JSONObject>()) }
+        var registrationOffset by remember { mutableIntStateOf(0) }
+        var cancellingRegistration by remember { mutableStateOf<JSONObject?>(null) }
+        suspend fun reloadRegistrations() { registrations = (api.request("/v1/me/registrations?offset=$registrationOffset") as JSONArray).toList() }
         suspend fun reloadOffers() { ownershipOffers = (api.request("/v1/me/ownership-offers") as JSONArray).toList() }
 
         suspend fun reloadPeople() {
@@ -166,7 +171,7 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
                         when (tab) {
                             0 -> { Text(item.optJSONObject("author")?.optString("display_name") ?: "Member", style = MaterialTheme.typography.titleMedium); Text(item.optString("content")); Text("${item.optInt("likes")} likes"); TextButton(onClick = { run { api.request("/v1/posts/${item.getString("id")}/like", "POST"); refresh() } }, enabled = !busy) { Text("Like") } }
                             1 -> { Text(item.optString("name"), style = MaterialTheme.typography.titleMedium); Text(item.optString("description")); Text(item.optString("location_general")); if (!item.isNull("membership")) { val role = item.optString("membership"); Text("Member · $role"); if (role == "owner" || role == "admin") TextButton(enabled = !busy, onClick = { run { clubRequests = (api.request("/v1/clubs/${item.getString("id")}/requests") as JSONArray).toList(); selectedClub = item } }) { Text("Membership requests") }; if (role == "owner") TextButton(enabled = !busy, onClick = { run { transferOffset = 0; transferMembers = (api.request("/v1/clubs/${item.getString("id")}/members?offset=0") as JSONArray).toList(); transferClub = item } }) { Text("Offer club ownership") } } else if (item.optString("membership_status") == "pending") Text("Membership request pending") else TextButton(onClick = { run { val result = api.request("/v1/clubs/${item.getString("id")}/join", "POST") as JSONObject; refresh(); if (result.optString("status") == "pending") error = "Request submitted; an administrator must approve it." } }, enabled = !busy) { Text("Join / request") } }
-                            else -> { Text(item.optString("title"), style = MaterialTheme.typography.titleMedium); Text(item.optString("description")); Text("${item.optString("starts_at")} · ${item.optString("location_general")}"); Text("${item.optInt("confirmed_count")} confirmed"); val status = if (item.isNull("registration")) "" else item.optString("registration"); if (status.isNotEmpty() && status != "cancelled") { Text(status); TextButton(onClick = { run { api.request("/v1/events/${item.getString("id")}/registration", "DELETE"); refresh() } }, enabled = !busy) { Text("Cancel registration") } } else TextButton(onClick = { run { api.request("/v1/events/${item.getString("id")}/register", "POST"); refresh() } }, enabled = !busy) { Text("Register") } }
+                            else -> { Text(item.optString("title"), style = MaterialTheme.typography.titleMedium); Text(item.optString("description")); Text("${item.optString("starts_at")} · ${item.optString("location_general")}"); Text("${item.optInt("confirmed_count")} confirmed"); val status = if (item.isNull("registration")) "" else item.optString("registration"); if (status.isNotEmpty() && status != "cancelled") { Text(status); TextButton(onClick = { cancellingRegistration = JSONObject().put("event_id", item.getString("id")) }, enabled = !busy) { Text("Cancel registration") } } else TextButton(onClick = { run { api.request("/v1/events/${item.getString("id")}/register", "POST"); refresh() } }, enabled = !busy) { Text("Register") } }
                         }
                     } }
                 }
@@ -180,6 +185,7 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
                     onUnblock = { id -> run { api.request("/v1/people/$id/block", "DELETE"); reloadPeople() } })
             } else if (tab == 4) {
                 TextButton(enabled = !busy, onClick = { run { reloadOffers(); offersOpen = true } }) { Text("Club ownership offers") }
+                TextButton(enabled = !busy, onClick = { run { registrationOffset = 0; reloadRegistrations(); registrationsOpen = true } }) { Text("My registrations") }
                 profile?.let { account -> AccountEditor(account = account, busy = busy, onSave = { body -> run { profile = api.request("/v1/me", "PUT", body) as JSONObject } }, onDelete = { run { deletionSummary = api.request("/v1/me/deletion-summary") as JSONObject } }) } ?: Text("Loading profile…")
             } else {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -227,6 +233,25 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
         acceptingOffer?.let { offer -> AlertDialog(onDismissRequest = { acceptingOffer = null }, title = { Text("Accept ownership?") }, text = { Text("Accept ownership of ${offer.optString("club_name")}? You will be responsible for managing this club.") }, confirmButton = { TextButton(enabled = !busy, onClick = { run {
             api.request("/v1/ownership-offers/${offer.getString("id")}/accept", "POST"); acceptingOffer = null; reloadOffers(); refresh()
         } }) { Text("Accept ownership") } }, dismissButton = { TextButton(onClick = { acceptingOffer = null }) { Text("Cancel") } }) }
+        if (registrationsOpen) AlertDialog(onDismissRequest = { registrationsOpen = false }, title = { Text("My registrations") }, text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Online server status. Some event details may be unavailable. If a request loses its connection, refresh before trying again.")
+                Row {
+                    if (registrationOffset > 0) TextButton(enabled = !busy, onClick = { run { registrationOffset -= 100; reloadRegistrations() } }) { Text("Previous") }
+                    TextButton(enabled = !busy && registrationOffset < 100000, onClick = { run { registrationOffset += 100; reloadRegistrations() } }) { Text("Next") }
+                }
+                if (registrations.isEmpty()) Text("No registrations on this page")
+                registrations.forEach { registration ->
+                    Text(registration.optString("title"), style = MaterialTheme.typography.titleMedium)
+                    if (!registration.isNull("starts_at")) Text(registration.optString("starts_at"))
+                    Text(registration.optString("status"))
+                    TextButton(enabled = !busy, onClick = { cancellingRegistration = registration }) { Text("Cancel registration") }
+                }
+            }
+        }, confirmButton = { TextButton(enabled = !busy, onClick = { run { reloadRegistrations() } }) { Text("Refresh") } }, dismissButton = { TextButton(onClick = { registrationsOpen = false }) { Text("Close") } })
+        cancellingRegistration?.let { registration -> AlertDialog(onDismissRequest = { cancellingRegistration = null }, title = { Text("Cancel registration?") }, text = { Text("A confirmed place may be offered to someone on the waitlist.") }, confirmButton = { TextButton(enabled = !busy, onClick = { run {
+            api.request("/v1/events/${registration.getString("event_id")}/registration", "DELETE"); cancellingRegistration = null; reloadRegistrations(); refresh()
+        } }) { Text("Cancel registration") } }, dismissButton = { TextButton(onClick = { cancellingRegistration = null }) { Text("Keep registration") } }) }
         selectedClub?.let { club -> AlertDialog(onDismissRequest = { selectedClub = null }, title = { Text("Membership requests") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (clubRequests.isEmpty()) Text("No membership requests")

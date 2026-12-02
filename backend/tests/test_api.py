@@ -497,3 +497,98 @@ def test_handover_accept_racing_owner_deletion(client):
             assert club and club.owner_id==bid
             assert db.query(ClubMembership).filter_by(club_id=cid,role='owner',status='active').one().user_id==bid
         else: assert club is None
+
+def test_registration_can_be_cancelled_after_block_without_leaking_details(client):
+    owner_id,owner=register(client,'owner'); user_id,user=register(client,'member'); _,other=register(client,'other')
+    eid=client.post('/v1/events',headers=owner,json={'title':'Private identity detail','starts_at':'2099-01-01T10:00:00Z','max_attendance':1}).json()['id']
+    assert client.post(f'/v1/events/{eid}/register',headers=user).json()['status']=='confirmed'
+    assert client.post(f'/v1/people/{user_id}/block',headers=owner).status_code==200
+    assert client.get('/v1/events',headers=user).json()==[]
+    rows=client.get('/v1/me/registrations',headers=user).json()
+    assert rows==[{'event_id':eid,'status':'confirmed','title':'Unavailable event','starts_at':None,'details_available':False}]
+    assert client.delete(f'/v1/events/{eid}/registration',headers=other).status_code==404
+    assert client.delete(f'/v1/events/{eid}/registration',headers=user).json()=={'status':'cancelled'}
+    assert client.get('/v1/me/registrations',headers=user).json()==[]
+
+def test_waitlist_skips_blocked_and_suspended_users(client):
+    from app.database import SessionLocal
+    from app.models import User, Registration
+    owner_id,owner=register(client,'owner'); _,seat=register(client,'seatholder'); blocked_id,blocked=register(client,'blocked'); suspended_id,suspended=register(client,'suspended'); good_id,good=register(client,'eligible')
+    eid=client.post('/v1/events',headers=owner,json={'title':'Group','starts_at':'2099-01-01T10:00:00Z','max_attendance':1}).json()['id']
+    for h in (seat,blocked,suspended,good): assert client.post(f'/v1/events/{eid}/register',headers=h).status_code==200
+    assert client.post(f'/v1/people/{blocked_id}/block',headers=owner).status_code==200
+    with SessionLocal() as db: db.get(User,suspended_id).is_suspended=True; db.commit()
+    assert client.delete(f'/v1/events/{eid}/registration',headers=seat).status_code==200
+    with SessionLocal() as db:
+        assert db.query(Registration).filter_by(event_id=eid,user_id=blocked_id).one().status=='waitlisted'
+        assert db.query(Registration).filter_by(event_id=eid,user_id=suspended_id).one().status=='waitlisted'
+        assert db.query(Registration).filter_by(event_id=eid,user_id=good_id).one().status=='confirmed'
+        assert db.query(Registration).filter_by(event_id=eid,status='confirmed').count()==1
+
+def test_club_waitlist_requires_active_membership_and_open_registration(client):
+    from datetime import datetime, timedelta
+    from app.database import SessionLocal
+    from app.models import ClubMembership, Event, Registration
+    owner_id,owner=register(client,'owner'); _,seat=register(client,'seatholder'); ex_id,ex=register(client,'exmember'); good_id,good=register(client,'eligible')
+    cid=client.post('/v1/clubs',headers=owner,json={'name':'Private','username':'private_group','is_private':True}).json()['id']
+    for h in (seat,ex,good): client.post(f'/v1/clubs/{cid}/join',headers=h)
+    eid=client.post('/v1/events',headers=owner,json={'title':'Private event','starts_at':'2099-01-01T10:00:00Z','max_attendance':1,'visibility':'club_only','club_id':cid}).json()['id']
+    for h in (seat,ex,good): client.post(f'/v1/events/{eid}/register',headers=h)
+    with SessionLocal() as db:
+        db.query(ClubMembership).filter_by(club_id=cid,user_id=ex_id).one().status='removed'; db.commit()
+    assert client.get('/v1/me/registrations',headers=ex).json()[0]['details_available'] is False
+    assert client.delete(f'/v1/events/{eid}/registration',headers=seat).status_code==200
+    with SessionLocal() as db:
+        assert db.query(Registration).filter_by(event_id=eid,user_id=good_id).one().status=='confirmed'
+        assert db.query(Registration).filter_by(event_id=eid,user_id=ex_id).one().status=='waitlisted'
+        db.get(Event,eid).registration_deadline=datetime.utcnow()-timedelta(minutes=1); db.commit()
+    assert client.delete(f'/v1/events/{eid}/registration',headers=good).status_code==200
+    with SessionLocal() as db: assert db.query(Registration).filter_by(event_id=eid,status='confirmed').count()==0
+
+def test_deletion_promotion_skips_blocked_waitlist_entry(client):
+    from app.database import SessionLocal
+    from app.models import Registration
+    owner_id,owner=register(client,'owner'); _,seat=register(client,'seatholder'); blocked_id,blocked=register(client,'blocked'); good_id,good=register(client,'eligible')
+    eid=client.post('/v1/events',headers=owner,json={'title':'Group','starts_at':'2099-01-01T10:00:00Z','max_attendance':1}).json()['id']
+    for h in (seat,blocked,good): client.post(f'/v1/events/{eid}/register',headers=h)
+    client.post(f'/v1/people/{blocked_id}/block',headers=owner)
+    assert client.post('/v1/me/delete',headers=seat,json={'password':'long-password-123','confirmation':'DELETE'}).status_code==200
+    with SessionLocal() as db:
+        assert db.query(Registration).filter_by(event_id=eid,user_id=blocked_id).one().status=='waitlisted'
+        assert db.query(Registration).filter_by(event_id=eid,user_id=good_id).one().status=='confirmed'
+
+def test_club_event_hidden_when_club_owner_blocks_member(client):
+    owner_id,owner=register(client,'owner'); member_id,member=register(client,'member')
+    cid=client.post('/v1/clubs',headers=owner,json={'name':'Private','username':'private_group','is_private':True}).json()['id']
+    client.post(f'/v1/clubs/{cid}/join',headers=member)
+    eid=client.post('/v1/events',headers=owner,json={'title':'Private event','starts_at':'2099-01-01T10:00:00Z','visibility':'club_only','club_id':cid}).json()['id']
+    assert client.post(f'/v1/events/{eid}/register',headers=member).status_code==200
+    client.post(f'/v1/people/{member_id}/block',headers=owner)
+    assert client.get('/v1/events',headers=member).json()==[]
+    assert client.get('/v1/me/registrations',headers=member).json()[0]['title']=='Unavailable event'
+    assert client.delete(f'/v1/events/{eid}/registration',headers=member).status_code==200
+
+def test_concurrent_cancellations_promote_without_overselling(client):
+    from concurrent.futures import ThreadPoolExecutor
+    from app.database import SessionLocal
+    from app.models import Registration
+    _,owner=register(client,'owner'); _,first=register(client,'first'); _,second=register(client,'second'); _,third=register(client,'third'); _,fourth=register(client,'fourth')
+    eid=client.post('/v1/events',headers=owner,json={'title':'Group','starts_at':'2099-01-01T10:00:00Z','max_attendance':2}).json()['id']
+    for h in (first,second,third,fourth): assert client.post(f'/v1/events/{eid}/register',headers=h).status_code==200
+    def cancel(headers): return client.delete(f'/v1/events/{eid}/registration',headers=headers)
+    with ThreadPoolExecutor(max_workers=2) as pool: results=list(pool.map(cancel,[first,second]))
+    assert [r.status_code for r in results]==[200,200]
+    with SessionLocal() as db:
+        assert db.query(Registration).filter_by(event_id=eid,status='confirmed').count()==2
+        assert db.query(Registration).filter_by(event_id=eid,status='waitlisted').count()==0
+
+def test_registrations_list_requires_auth_and_filters_other_accounts(client):
+    _,owner=register(client,'owner'); _,member=register(client,'member'); _,other=register(client,'other')
+    eid=client.post('/v1/events',headers=owner,json={'title':'Public group','starts_at':'2099-01-01T10:00:00Z'}).json()['id']
+    client.post(f'/v1/events/{eid}/register',headers=member)
+    assert client.get('/v1/me/registrations').status_code==401
+    assert client.get('/v1/me/registrations',headers=other).json()==[]
+    item=client.get('/v1/me/registrations',headers=member).json()[0]
+    assert item['title']=='Public group' and item['details_available'] is True and item['status']=='confirmed'
+    assert client.get('/v1/me/registrations?offset=100',headers=member).json()==[]
+    assert client.get('/v1/me/registrations?offset=-1',headers=member).status_code==422

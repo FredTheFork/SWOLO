@@ -12,14 +12,17 @@ jobs:
       - run: alembic upgrade head && python -m app.seed && python -m pytest -q
         working-directory: backend
   android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      # GitHub-hosted Ubuntu images provide ANDROID_HOME and the Android SDK.
+      # Fail explicitly if the API 35 platform disappears from the runner image.
+      - name: Verify preinstalled Android SDK
+        run: test -n "$ANDROID_HOME" && test -f "$ANDROID_HOME/platforms/android-35/android.jar"
       - run: ./gradlew :app:assembleDebug :app:testDebugUnitTest
         working-directory: android
   ios:

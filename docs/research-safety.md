@@ -16,3 +16,7 @@ Research checked 2 December 2026. These notes are not legal advice or a declarat
 * [Meetup: transferring a group](https://help.meetup.com/hc/en-us/articles/360002883031-Transferring-a-group-to-another-organizer) — membership and action from both parties are used in the handover model. Our offer is not a Meetup integration.
 * [Meetup: closing a group](https://help.meetup.com/hc/en-us/articles/360002865332-How-to-close-and-delete-a-Meetup-group) — transfer can be an alternative to deleting a community.
 * [Apple account deletion guidance](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion/) — account deletion must be available in-app and include associated user-generated content, subject to applicable retention. Optional club handover must not make deletion contingent on someone else accepting. This prototype has not been legally or store-policy reviewed.
+
+## CI and registration safety review (2 December 2026)
+* [GitHub Ubuntu 24.04 runner image](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md) documents a preinstalled Android SDK, API 35 and `ANDROID_HOME`. The revised workflow uses that image with an explicit presence check; it has not yet run, so this is not evidence of a successful Android build. Runner images change over time.
+* [Android SDK environment variables](https://developer.android.com/tools/variables) documents `ANDROID_HOME`; the app does not embed or distribute SDK binaries.

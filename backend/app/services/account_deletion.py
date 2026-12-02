@@ -8,7 +8,7 @@ from sqlalchemy import and_, delete, or_, select, update
 from sqlalchemy.orm import Session
 from ..database import Base
 from .. import models as m
-from .notifications import notify
+from .registrations import promote_waitlist
 
 class DeletionBlocked(Exception):
     pass
@@ -71,11 +71,10 @@ def erase_account(db: Session, user_id: str) -> None:
     for registration in registrations:
         if registration.event_id in deleted_events: continue
         event = db.query(m.Event).filter_by(id=registration.event_id).with_for_update().first()
-        if not event or event.is_cancelled or event.starts_at <= m.now(): continue
-        waiting = db.query(m.Registration).filter_by(event_id=event.id, status='waitlisted').order_by(m.Registration.created_at, m.Registration.id).first()
-        if waiting and waiting.user_id != user_id:
-            waiting.status = 'confirmed'
-            notify(db,waiting.user_id,user_id,'event_waitlist','Event place available',f'Your registration for {event.title} is confirmed.',event.id)
+        if not event: continue
+        # Remove the seat from the count before choosing the next eligible person.
+        registration.status = 'cancelled'
+        promote_waitlist(db,event,user_id,exclude_user_ids={user_id})
     db.flush()
 
     # Self-referential replies are in the deletion set; detach parents before deleting.

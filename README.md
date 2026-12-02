@@ -1,6 +1,6 @@
 # SWOLO — development prototype
 
-Native SwiftUI and Kotlin/Compose clients backed by a FastAPI social-community prototype. **Not production- or store-ready.** There is no workout tracker. `IMPLEMENTATION_STATUS.md` distinguishes working API slices from unfinished features; the clients have not been built in this environment.
+Native SwiftUI and Kotlin/Compose clients backed by a FastAPI social-community prototype. **Not production- or store-ready.** There is no workout tracker. `IMPLEMENTATION_STATUS.md` distinguishes working API slices from unfinished features; the current client changes have not been built in this environment.
 
 ## Requirements
 Python 3.11, a virtual environment and internet for Python packages. Optional PostgreSQL 16 and Docker Compose. For iOS: macOS, Xcode 15+ and an iOS 16+ simulator. For Android: JDK 17, Android Studio/SDK 35 and Gradle wrapper download access. Device testing, signing and release distribution require developer accounts and devices.
@@ -24,6 +24,12 @@ The seed creates activity categories only, no fictitious users or events, and is
 ## Admin
 Create an account through the app/API, then (from `backend/` with the venv activated) run `python -m app.grant_staff you@example.com --role moderator`. Open `http://localhost:8000/admin` and sign in. The operator command has full database access and must not be exposed publicly. Staff can list and mark reports resolved; this logs the decision but does **not** remove content, notify users or implement appeals. The UI is incomplete and requires MFA, stronger RBAC and hardened deployment before real operation.
 
+## Event registrations (development only)
+
+The server controls capacity and returns confirmed or waitlisted status; offline registration is not supported. **My registrations** in the Account screen lists the caller's active registrations and allows cancellation even when the event is no longer visible. Details of inaccessible events are redacted. The list is paginated in groups of 100 and requires a connection; if a cancellation response is lost, refresh to check server state. The native screens on this branch are uncompiled and untested.
+
+On cancellation or account deletion the server promotes the earliest currently eligible waitlisted member while holding the event lock. It skips people blocked by or blocking the organiser or club owner, suspended/deleted accounts and inactive club members; it does not promote for closed registrations or paid events. Skipped entries remain waitlisted; eligibility changes do not automatically trigger promotion. PostgreSQL block/membership changes and promotion are not yet tested or serialized as a single policy; do not treat this prototype as production booking infrastructure.
+
 ## Account and data deletion (development only)
 
 The Account screen in both native source projects and `/delete-account` on the API offer password reauthentication, a review and an explicit `DELETE` confirmation. The current implementation immediately hard-deletes the account and relational dependants. **Clubs owned by the account and events organised by it or belonging to those clubs are removed, including other members’ memberships, registrations, and associated club/event contributions.** Before deletion, an owner can offer a club to an active member using **Offer club ownership** in the club list; the member must explicitly accept under Account → **Club ownership offers**. The owner can cancel and the recipient can decline. Only an accepted transfer changes the owner; a pending offer does not protect the club. Both native handover interfaces are source-only and unverified. The interface reports counts of owned clubs, organised events and posts; it does not enumerate every affected person or item. Waitlisted users on surviving events are promoted where a confirmed place is freed.
@@ -42,7 +48,7 @@ cd ios
 xcodebuild -project SWOLO.xcodeproj -scheme SWOLO -sdk iphonesimulator -configuration Debug CODE_SIGNING_ALLOWED=NO build
 ```
 
-The default API address is `http://localhost:8000` for a simulator running on the same Mac. Enter an appropriate reachable HTTPS API address for a device; App Transport Security only permits local-network HTTP for development. Token is held in memory, not persisted; signing out clears it. The project has not been built or simulator-tested here.
+The default API address is `http://localhost:8000` for a simulator running on the same Mac. Enter an appropriate reachable HTTPS API address for a device; App Transport Security only permits local-network HTTP for development. Token is held in memory, not persisted; signing out clears it. The earlier merged revision compiled in hosted iOS CI; changes on this branch have not been built, and no simulator/device journey has been tested here.
 
 ## Android
 Open `android/` in Android Studio, install SDK 35 and run the `app` configuration on an emulator, or:
@@ -69,4 +75,4 @@ cd backend
 ../.venv/bin/python -m pytest -q
 ```
 
-These are isolated SQLite integration tests; they do not prove production safety, Postgres concurrency or device/offline behavior. An Android instrumented Room test is provided: `cd android && ./gradlew :app:connectedDebugAndroidTest` with an emulator/device; it has not been run here. iOS tests and CI need further work; CI is configured but not yet observed running.
+These are isolated SQLite integration tests; they do not prove production safety, Postgres concurrency or device/offline behavior. An Android instrumented Room test is provided: `cd android && ./gradlew :app:connectedDebugAndroidTest` with an emulator/device; it has not been run here. No iOS test target is present. Earlier hosted CI passed backend and iOS compilation but Android failed during SDK setup; a proposed workflow change to use the hosted SDK remains unverified. See `IMPLEMENTATION_STATUS.md`.

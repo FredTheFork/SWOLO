@@ -989,6 +989,58 @@
         ]
       }
     },
+    "/v1/me/registrations": {
+      "get": {
+        "summary": "My Registrations",
+        "description": "List the caller's active bookings, redacting inaccessible event details.",
+        "operationId": "my_registrations_v1_me_registrations_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RegistrationView"
+                  },
+                  "title": "Response My Registrations V1 Me Registrations Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/events/{event_id}/registration": {
       "delete": {
         "summary": "Cancel Registration",
@@ -1840,6 +1892,50 @@
           "password"
         ],
         "title": "Register"
+      },
+      "RegistrationView": {
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "waitlisted"
+            ],
+            "title": "Status"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
+          },
+          "details_available": {
+            "type": "boolean",
+            "title": "Details Available"
+          }
+        },
+        "type": "object",
+        "required": [
+          "event_id",
+          "status",
+          "title",
+          "starts_at",
+          "details_available"
+        ],
+        "title": "RegistrationView"
       },
       "ReportCreate": {
         "properties": {

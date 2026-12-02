@@ -63,3 +63,10 @@ class DeleteAccount(BaseModel):
     confirmation: Literal['DELETE']
 class ClubTransferCreate(BaseModel):
     candidate_id: str = Field(min_length=1, max_length=36)
+
+class RegistrationView(BaseModel):
+    event_id: str
+    status: Literal['confirmed', 'waitlisted']
+    title: str
+    starts_at: str | None
+    details_available: bool
