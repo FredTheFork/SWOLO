@@ -2,18 +2,29 @@ package uk.swolo.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -27,7 +38,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { MaterialTheme { App() } } }
+    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { SWTheme { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { App() } } } }
 }
 class ApiHttpException(val status: Int, message: String) : IllegalStateException(message)
 class Api {
@@ -69,26 +80,31 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
     var posts by remember { mutableStateOf(emptyList<JSONObject>()) }
     var clubs by remember { mutableStateOf(emptyList<JSONObject>()) }
     var events by remember { mutableStateOf(emptyList<JSONObject>()) }
+    var communityLoaded by remember { mutableStateOf(false) }
     suspend fun refresh() {
         posts = (api.request("/v1/posts") as JSONArray).toList()
         clubs = (api.request("/v1/clubs") as JSONArray).toList()
         events = (api.request("/v1/events") as JSONArray).toList()
+        communityLoaded = true
     }
     fun run(action: suspend () -> Unit) { scope.launch { activeRequests++; busy = true; error = ""; try { action() } catch (e: Exception) { error = e.message ?: "Request failed" } finally { activeRequests--; busy = activeRequests > 0 } } }
     if (error.isNotEmpty()) AlertDialog(onDismissRequest = { error = "" }, title = { Text("Notice") }, text = { Text(error) }, confirmButton = { TextButton(onClick = { error = "" }) { Text("OK") } })
     if (token.isEmpty()) {
         var base by remember { mutableStateOf(api.base) }; var email by remember { mutableStateOf("") }; var password by remember { mutableStateOf("") }
         var username by remember { mutableStateOf("") }; var name by remember { mutableStateOf("") }; var register by remember { mutableStateOf(false) }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("SWOLO", style = MaterialTheme.typography.headlineLarge); Text("Connect with your fitness community")
-            OutlinedTextField(base, { base = it }, label = { Text("API address") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedTextField(email, { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).imePadding().verticalScroll(rememberScrollState()).padding(SWTokens.spaceXl), verticalArrangement = Arrangement.spacedBy(SWTokens.spaceMd)) {
+            Spacer(Modifier.height(SWTokens.spaceXl))
+            Text("SWOLO", style = MaterialTheme.typography.headlineLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+            Text("Connect with your fitness community", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.height(SWTokens.spaceMd))
+            OutlinedTextField(base, { base = it }, label = { Text("API address") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), singleLine = true)
+            OutlinedTextField(email, { email = it }, label = { Text("Email") }, modifier = Modifier.fillMaxWidth(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), singleLine = true)
+            OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth(), singleLine = true)
             if (register) {
                 OutlinedTextField(username, { username = it }, label = { Text("Username") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(name, { name = it }, label = { Text("Display name") }, modifier = Modifier.fillMaxWidth())
             }
-            Button(enabled = !busy, onClick = { run {
+            Button(modifier = Modifier.fillMaxWidth().heightIn(min = SWTokens.sizeControl), colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer), enabled = !busy, onClick = { run {
                 api.base = base
                 val body = JSONObject().put("email", email).put("password", password)
                 if (register) body.put("username", username).put("display_name", name)
@@ -96,10 +112,11 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
                 api.accountId = response.getJSONObject("user").getString("id"); check(api.accountId.isNotBlank()) { "Invalid sign-in response" }; api.token = response.getString("access_token"); token = api.token; refresh()
             } }) { Text(if (register) "Create account" else "Sign in") }
             TextButton(onClick = { register = !register }) { Text(if (register) "Already have an account? Sign in" else "Create an account") }
+            if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Loading…", style = MaterialTheme.typography.bodySmall) }
             Text("Development preview. Use only a trusted backend; production requires HTTPS.", style = MaterialTheme.typography.bodySmall)
         }
     } else {
-        var tab by remember { mutableIntStateOf(0) }; var creating by remember { mutableStateOf(false) }
+        var tab by remember { mutableIntStateOf(0) }; var notificationsReturnTab by remember { mutableIntStateOf(0) }; var creating by remember { mutableStateOf(false) }
         var draftsOpen by remember { mutableStateOf(false) }
         var drafts by remember { mutableStateOf(emptyList<PostDraftEntity>()) }
         var editingDraft by remember { mutableStateOf<PostDraftEntity?>(null) }
@@ -109,7 +126,7 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
         suspend fun logout(keepDrafts: Boolean = false) {
             val key = api.draftScope()
             try { if (!keepDrafts) draftDao.clear(key) } finally {
-                api.token = ""; api.accountId = ""; token = ""; posts = emptyList(); clubs = emptyList(); events = emptyList(); drafts = emptyList()
+                api.token = ""; api.accountId = ""; token = ""; posts = emptyList(); clubs = emptyList(); events = emptyList(); drafts = emptyList(); communityLoaded = false
             }
         }
         suspend fun submitDraft(draft: PostDraftEntity) {
@@ -131,6 +148,8 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
         var profile by remember { mutableStateOf<JSONObject?>(null) }
         var deletionSummary by remember { mutableStateOf<JSONObject?>(null) }
         var notifications by remember { mutableStateOf(emptyList<JSONObject>()) }
+        var notificationsLoaded by remember { mutableStateOf(false) }
+        var peopleLoaded by remember { mutableStateOf(false) }
         var people by remember { mutableStateOf(emptyList<JSONObject>()) }
         var requests by remember { mutableStateOf(emptyList<JSONObject>()) }
         var blocks by remember { mutableStateOf(emptyList<JSONObject>()) }
@@ -151,56 +170,85 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
         suspend fun reloadRegistrations() { registrations = (api.request("/v1/me/registrations?offset=$registrationOffset") as JSONArray).toList() }
         suspend fun reloadOffers() { ownershipOffers = (api.request("/v1/me/ownership-offers") as JSONArray).toList() }
 
+        suspend fun reloadNotifications() {
+            notifications = (api.request("/v1/notifications") as JSONArray).toList()
+            notificationsLoaded = true
+        }
         suspend fun reloadPeople() {
             people = (api.request("/v1/people") as JSONArray).toList()
             requests = (api.request("/v1/follow-requests") as JSONArray).toList()
             blocks = (api.request("/v1/blocks") as JSONArray).toList()
+            peopleLoaded = true
         }
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Feed", "Clubs", "Events", "People", "Account", "Notifications").forEachIndexed { index, title -> TextButton(enabled = !busy, onClick = { tab = index; if (index == 3) run { reloadPeople() }; if (index == 4) run { profile = api.request("/v1/me") as JSONObject }; if (index == 5) run { notifications = (api.request("/v1/notifications") as JSONArray).toList() } }) { Text(title) } }
-                TextButton(enabled = !busy, onClick = { confirmLogout = true }) { Text("Sign out") }
+        BackHandler(enabled = tab == 5) { tab = notificationsReturnTab }
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    val labels = listOf("Feed", "Clubs", "Events", "People", "Account")
+                    val icons = listOf(Icons.Outlined.Home, Icons.Outlined.Groups, Icons.Outlined.Event, Icons.Outlined.People, Icons.Outlined.Person)
+                    labels.forEachIndexed { index, label ->
+                        NavigationBarItem(selected = tab == index || (tab == 5 && index == notificationsReturnTab), enabled = !busy,
+                            onClick = { tab = index; if (index == 3) run { reloadPeople() }; if (index == 4) run { profile = api.request("/v1/me") as JSONObject } },
+                            icon = { Icon(icons[index], contentDescription = null) }, label = { Text(label) },
+                            colors = NavigationBarItemDefaults.colors(indicatorColor = MaterialTheme.colorScheme.primaryContainer, selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer))
+                    }
+                }
             }
+        ) { insets ->
+        Column(Modifier.fillMaxSize().padding(insets).imePadding().padding(horizontal = SWTokens.spaceLg)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = SWTokens.spaceSm), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Text(listOf("Community", "Clubs", "Events", "People", "Account", "Notifications")[tab], style = MaterialTheme.typography.headlineMedium, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (tab != 5) IconButton(enabled = !busy, onClick = { notificationsReturnTab = tab; tab = 5; run { reloadNotifications() } }) {
+                    Icon(Icons.Outlined.Notifications, contentDescription = "Notifications")
+                }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (tab < 3) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { creating = true }, enabled = !busy) { Text("Create") }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
+                Button(colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer), onClick = { creating = true }, enabled = !busy) { Text("Create") }
                 if (tab == 0) TextButton(enabled = !busy, onClick = { run { reloadDrafts(); draftsOpen = true } }) { Text("Local drafts") }
                 TextButton(onClick = { run { refresh() } }, enabled = !busy) { Text("Refresh") }
-                if (busy) CircularProgressIndicator(Modifier.size(24.dp))
             }
             val values = when (tab) { 0 -> posts; 1 -> clubs; else -> events }
-            if (values.isEmpty()) Text("Nothing here yet.", modifier = Modifier.padding(12.dp))
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!communityLoaded) Text(if (busy) "Loading…" else "Could not load. Use Refresh to try again.", modifier = Modifier.padding(SWTokens.spaceMd), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else if (values.isEmpty()) Text(listOf("No posts yet. Start the conversation.", "No clubs yet.", "No events yet.")[tab], modifier = Modifier.padding(SWTokens.spaceMd), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
                 items(values, key = { it.getString("id") }) { item ->
-                    Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SWCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(SWTokens.spaceLg), verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
                         when (tab) {
-                            0 -> { Text(item.optJSONObject("author")?.optString("display_name") ?: "Member", style = MaterialTheme.typography.titleMedium); Text(item.optString("content")); Text("${item.optInt("likes")} likes"); TextButton(onClick = { run { api.request("/v1/posts/${item.getString("id")}/like", "POST"); refresh() } }, enabled = !busy) { Text("Like") } }
-                            1 -> { Text(item.optString("name"), style = MaterialTheme.typography.titleMedium); Text(item.optString("description")); Text(item.optString("location_general")); if (!item.isNull("membership")) { val role = item.optString("membership"); Text("Member · $role"); if (role == "owner" || role == "admin") TextButton(enabled = !busy, onClick = { run { clubRequests = (api.request("/v1/clubs/${item.getString("id")}/requests") as JSONArray).toList(); selectedClub = item } }) { Text("Membership requests") }; if (role == "owner") TextButton(enabled = !busy, onClick = { run { transferOffset = 0; transferMembers = (api.request("/v1/clubs/${item.getString("id")}/members?offset=0") as JSONArray).toList(); transferClub = item } }) { Text("Offer club ownership") } } else if (item.optString("membership_status") == "pending") Text("Membership request pending") else TextButton(onClick = { run { val result = api.request("/v1/clubs/${item.getString("id")}/join", "POST") as JSONObject; refresh(); if (result.optString("status") == "pending") error = "Request submitted; an administrator must approve it." } }, enabled = !busy) { Text("Join / request") } }
+                            0 -> { SWIdentity(item.optJSONObject("author")?.optString("display_name") ?: "Member"); Text(item.optString("content")); Text("${item.optInt("likes")} likes"); TextButton(onClick = { run { api.request("/v1/posts/${item.getString("id")}/like", "POST"); refresh() } }, enabled = !busy) { Text("Like") } }
+                            1 -> { Text(item.optString("name"), style = MaterialTheme.typography.titleMedium); Text(item.optString("description")); Text(item.optString("location_general")); if (!item.isNull("membership")) { val role = item.optString("membership"); SWStatus("Member · $role"); if (role == "owner" || role == "admin") TextButton(enabled = !busy, onClick = { run { clubRequests = (api.request("/v1/clubs/${item.getString("id")}/requests") as JSONArray).toList(); selectedClub = item } }) { Text("Membership requests") }; if (role == "owner") TextButton(enabled = !busy, onClick = { run { transferOffset = 0; transferMembers = (api.request("/v1/clubs/${item.getString("id")}/members?offset=0") as JSONArray).toList(); transferClub = item } }) { Text("Offer club ownership") } } else if (item.optString("membership_status") == "pending") SWStatus("Membership request pending") else TextButton(onClick = { run { val result = api.request("/v1/clubs/${item.getString("id")}/join", "POST") as JSONObject; refresh(); if (result.optString("status") == "pending") error = "Request submitted; an administrator must approve it." } }, enabled = !busy) { Text("Join / request") } }
                             else -> { Text(item.optString("title"), style = MaterialTheme.typography.titleMedium); Text(item.optString("description")); Text("${item.optString("starts_at")} · ${item.optString("location_general")}"); Text("${item.optInt("confirmed_count")} confirmed"); val status = if (item.isNull("registration")) "" else item.optString("registration"); if (status.isNotEmpty() && status != "cancelled") { Text(status); TextButton(onClick = { cancellingRegistration = JSONObject().put("event_id", item.getString("id")) }, enabled = !busy) { Text("Cancel registration") } } else TextButton(onClick = { run { api.request("/v1/events/${item.getString("id")}/register", "POST"); refresh() } }, enabled = !busy) { Text("Register") } }
                         }
                     } }
                 }
             }
             } else if (tab == 3) {
-                PeopleList(people = people, requests = requests, blocks = blocks, busy = busy,
+                PeopleList(people = people, requests = requests, blocks = blocks, busy = busy, loaded = peopleLoaded,
                     onRefresh = { run { reloadPeople() } },
                     onApprove = { id -> run { api.request("/v1/people/$id/approve-follower", "POST"); reloadPeople() } },
                     onFollow = { id, following -> run { api.request("/v1/people/$id/follow", if (following) "DELETE" else "POST"); reloadPeople() } },
                     onBlock = { pendingBlock = it },
                     onUnblock = { id -> run { api.request("/v1/people/$id/block", "DELETE"); reloadPeople() } })
             } else if (tab == 4) {
+              Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                profile?.let { account -> AccountEditor(account = account, busy = busy, onSave = { body -> run { profile = api.request("/v1/me", "PUT", body) as JSONObject } }, onDelete = { run { deletionSummary = api.request("/v1/me/deletion-summary") as JSONObject } }) } ?: if (busy) Text("Loading profile…") else TextButton(onClick = { run { profile = api.request("/v1/me") as JSONObject } }) { Text("Retry loading profile") }
+                Text("Account", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = SWTokens.spaceLg))
                 TextButton(enabled = !busy, onClick = { run { reloadOffers(); offersOpen = true } }) { Text("Club ownership offers") }
                 TextButton(enabled = !busy, onClick = { run { registrationOffset = 0; reloadRegistrations(); registrationsOpen = true } }) { Text("My registrations") }
-                profile?.let { account -> AccountEditor(account = account, busy = busy, onSave = { body -> run { profile = api.request("/v1/me", "PUT", body) as JSONObject } }, onDelete = { run { deletionSummary = api.request("/v1/me/deletion-summary") as JSONObject } }) } ?: Text("Loading profile…")
+                TextButton(enabled = !busy, onClick = { confirmLogout = true }) { Text("Sign out") }
+              }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { TextButton(enabled = !busy, onClick = { run { notifications = (api.request("/v1/notifications") as JSONArray).toList() } }) { Text("Refresh notifications") }; if (notifications.isEmpty()) Text("No notifications") }
-                    items(notifications, key = { it.getString("id") }) { item -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
+                    item { TextButton(onClick = { tab = notificationsReturnTab }) { Text("Back") }; TextButton(enabled = !busy, onClick = { run { reloadNotifications() } }) { Text("Refresh notifications") }; if (!notificationsLoaded) Text(if (busy) "Loading notifications…" else "Could not load notifications. Refresh to try again.") else if (notifications.isEmpty()) Text("No notifications") }
+                    items(notifications, key = { it.getString("id") }) { item -> SWCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(SWTokens.spaceMd)) {
                         Text(item.optString("title"), style = MaterialTheme.typography.titleMedium); Text(item.optString("body")); Text(item.optString("created_at"))
-                        if (!item.optBoolean("is_read")) TextButton(enabled = !busy, onClick = { run { api.request("/v1/notifications/${item.getString("id")}/read", "POST"); notifications = (api.request("/v1/notifications") as JSONArray).toList() } }) { Text("Mark as read") }
+                        if (!item.optBoolean("is_read")) TextButton(enabled = !busy, onClick = { run { api.request("/v1/notifications/${item.getString("id")}/read", "POST"); reloadNotifications() } }) { Text("Mark as read") }
                     } } }
                 }
             }
+        }
         }
         transferClub?.let { club -> AlertDialog(onDismissRequest = { transferClub = null }, title = { Text("Offer ownership of ${club.optString("name")}") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -265,7 +313,7 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
                 } }) { Text("Approve") } } }
             }
         }, confirmButton = { TextButton(onClick = { selectedClub = null }) { Text("Close") } }) }
-        pendingBlock?.let { person -> AlertDialog(onDismissRequest = { pendingBlock = null }, title = { Text("Block ${person.optString("display_name")}?") }, text = { Text("Both follow relationships will be removed.") }, confirmButton = { TextButton(onClick = { run { api.request("/v1/people/${person.getString("id")}/block", "POST"); pendingBlock = null; reloadPeople(); refresh() } }) { Text("Block") } }, dismissButton = { TextButton(onClick = { pendingBlock = null }) { Text("Cancel") } }) }
+        pendingBlock?.let { person -> AlertDialog(onDismissRequest = { pendingBlock = null }, title = { Text("Block ${person.optString("display_name")}?") }, text = { Text("Both follow relationships will be removed.") }, confirmButton = { TextButton(enabled = !busy, onClick = { run { api.request("/v1/people/${person.getString("id")}/block", "POST"); pendingBlock = null; reloadPeople(); refresh() } }) { Text("Block") } }, dismissButton = { TextButton(onClick = { pendingBlock = null }) { Text("Cancel") } }) }
         deletionSummary?.let { summary -> DeleteAccountDialog(summary = summary, busy = busy, onDismiss = { deletionSummary = null }, onDelete = { password -> run {
             api.request("/v1/me/delete", "POST", JSONObject().put("password", password).put("confirmation", "DELETE"))
             deletionSummary = null; profile = null; logout()
@@ -291,13 +339,13 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
 @Composable fun CreateDialog(tab: Int, busy: Boolean, onDismiss: () -> Unit, onSubmit: (JSONObject) -> Unit) {
     var title by remember { mutableStateOf("") }; var content by remember { mutableStateOf("") }; var username by remember { mutableStateOf("") }; var location by remember { mutableStateOf("") }; var starts by remember { mutableStateOf("") }; var capacity by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = onDismiss, title = { Text(listOf("New post", "New club", "New event")[tab]) }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
             if (tab == 0) Text("This is a local draft. Nothing is published until you submit it from Local drafts.")
             if (tab != 0) OutlinedTextField(title, { title = it }, label = { Text("Title") })
             if (tab == 1) OutlinedTextField(username, { username = it }, label = { Text("Username: lowercase and underscores") })
             OutlinedTextField(content, { content = it }, label = { Text(if (tab == 0) "Your post" else "Description") })
             if (tab != 0) OutlinedTextField(location, { location = it }, label = { Text("Town or general area") })
-            if (tab == 2) { OutlinedTextField(starts, { starts = it }, label = { Text("Start (ISO 8601, e.g. 2027-06-01T18:30:00Z)") }); OutlinedTextField(capacity, { capacity = it }, label = { Text("Capacity (optional)") }) }
+            if (tab == 2) { OutlinedTextField(starts, { starts = it }, label = { Text("Start (ISO 8601, e.g. 2027-06-01T18:30:00Z)") }); OutlinedTextField(capacity, { capacity = it }, label = { Text("Capacity (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)) }
         }
     }, confirmButton = { TextButton(enabled = !busy, onClick = {
         val body = when (tab) { 0 -> JSONObject().put("content", content); 1 -> JSONObject().put("name", title).put("username", username).put("description", content).put("location_general", location); else -> JSONObject().put("title", title).put("description", content).put("location_general", location).put("starts_at", starts).also { if (capacity.isNotBlank()) it.put("max_attendance", capacity) } }; onSubmit(body)
@@ -311,14 +359,15 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
     var privateAccount by remember(account) { mutableStateOf(account.optBoolean("is_private")) }
     var showLocation by remember(account) { mutableStateOf(account.optBoolean("show_location")) }
     var restrictDiscovery by remember(account) { mutableStateOf(account.optBoolean("restrict_discovery")) }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Profile", style = MaterialTheme.typography.titleLarge)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
+        SWIdentity(name)
+        Text("Profile", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = SWTokens.spaceMd))
         OutlinedTextField(name, { name = it }, label = { Text("Display name") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(bio, { bio = it }, label = { Text("Biography") }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(location, { location = it }, label = { Text("General location") }, modifier = Modifier.fillMaxWidth())
-        Row { Checkbox(checked = privateAccount, onCheckedChange = { privateAccount = it }); Text("Private account") }
-        Row { Checkbox(checked = showLocation, onCheckedChange = { showLocation = it }); Text("Show general location on profile") }
-        Row { Checkbox(checked = restrictDiscovery, onCheckedChange = { restrictDiscovery = it }); Text("Hide from people discovery") }
+        SWCheckRow("Private account", privateAccount) { privateAccount = it }
+        SWCheckRow("Show general location on profile", showLocation) { showLocation = it }
+        SWCheckRow("Hide from people discovery", restrictDiscovery) { restrictDiscovery = it }
         Button(enabled = !busy, onClick = { onSave(JSONObject().put("display_name", name).put("bio", bio).put("location_general", location).put("is_private", privateAccount).put("show_location", showLocation).put("restrict_discovery", restrictDiscovery)) }) { Text("Save profile") }
         TextButton(enabled = !busy, onClick = onDelete) { Text("Delete account", color = MaterialTheme.colorScheme.error) }
     }
@@ -327,29 +376,29 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
     var password by remember { mutableStateOf("") }
     var confirmation by remember { mutableStateOf("") }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Permanently delete account?") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
             Text(summary.optString("warning"))
             Text("Owned clubs: ${summary.optInt("owned_clubs")}. Organised events: ${summary.optInt("organised_events")}. Posts: ${summary.optInt("posts")}.")
-            OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation())
-            OutlinedTextField(confirmation, { confirmation = it }, label = { Text("Type DELETE to confirm") })
+            OutlinedTextField(password, { password = it }, label = { Text("Password") }, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            OutlinedTextField(confirmation, { confirmation = it }, label = { Text("Type DELETE to confirm") }, keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters))
         }
     }, confirmButton = { TextButton(enabled = !busy && password.isNotEmpty() && confirmation == "DELETE", onClick = { onDelete(password) }) { Text("Permanently delete") } }, dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } })
 }
 
-@Composable fun PeopleList(people: List<JSONObject>, requests: List<JSONObject>, blocks: List<JSONObject>, busy: Boolean, onRefresh: () -> Unit, onApprove: (String) -> Unit, onFollow: (String, Boolean) -> Unit, onBlock: (JSONObject) -> Unit, onUnblock: (String) -> Unit) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item { TextButton(enabled = !busy, onClick = onRefresh) { Text("Refresh people") }; Text("Follow requests", style = MaterialTheme.typography.titleLarge); if (requests.isEmpty()) Text("No follow requests") }
+@Composable fun PeopleList(people: List<JSONObject>, requests: List<JSONObject>, blocks: List<JSONObject>, busy: Boolean, loaded: Boolean, onRefresh: () -> Unit, onApprove: (String) -> Unit, onFollow: (String, Boolean) -> Unit, onBlock: (JSONObject) -> Unit, onUnblock: (String) -> Unit) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
+        item { TextButton(enabled = !busy, onClick = onRefresh) { Text("Refresh people") }; if (!loaded) Text(if (busy) "Loading people…" else "Could not load people. Refresh to try again."); Text("Follow requests", style = MaterialTheme.typography.titleLarge); if (loaded && requests.isEmpty()) Text("No follow requests") }
         items(requests, key = { "request-" + it.getString("id") }) { person -> Row { Text(person.optString("display_name"), Modifier.weight(1f)); TextButton(enabled = !busy, onClick = { onApprove(person.getString("id")) }) { Text("Approve") } } }
-        item { Text("Discover people", style = MaterialTheme.typography.titleLarge); if (people.isEmpty()) Text("No people found") }
+        item { Text("Discover people", style = MaterialTheme.typography.titleLarge); if (loaded && people.isEmpty()) Text("No people found") }
         items(people, key = { "person-" + it.getString("id") }) { person ->
-            Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) {
-                Text(person.optString("display_name"), style = MaterialTheme.typography.titleMedium); Text("@${person.optString("username")}")
+            SWCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(SWTokens.spaceMd)) {
+                SWIdentity(person.optString("display_name")); Text("@${person.optString("username")}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (person.optString("location_general").isNotEmpty()) Text(person.optString("location_general"))
                 val status = if (person.isNull("following_status")) "" else person.optString("following_status")
                 Row { TextButton(enabled = !busy, onClick = { onFollow(person.getString("id"), status.isNotEmpty()) }) { Text(if (status.isEmpty()) "Follow" else if (status == "pending") "Cancel request" else "Unfollow") }; TextButton(enabled = !busy, onClick = { onBlock(person) }) { Text("Block") } }
             } }
         }
-        item { Text("Blocked accounts", style = MaterialTheme.typography.titleLarge); if (blocks.isEmpty()) Text("No blocked accounts") }
+        item { Text("Blocked accounts", style = MaterialTheme.typography.titleLarge); if (loaded && blocks.isEmpty()) Text("No blocked accounts") }
         items(blocks, key = { "block-" + it.getString("id") }) { person -> Row { Text(person.optString("display_name"), Modifier.weight(1f)); TextButton(enabled = !busy, onClick = { onUnblock(person.getString("id")) }) { Text("Unblock") } } }
     }
 }
@@ -359,10 +408,10 @@ fun JSONArray.toList(): List<JSONObject> = (0 until length()).map { getJSONObjec
         Column {
             Text("Stored on this device. Submit or retry while signed in. Posts are public and are not confirmed until the server responds.", style = MaterialTheme.typography.bodySmall)
             if (drafts.isEmpty()) Text("No local drafts")
-            LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(drafts, key = { it.id }) { draft -> Card(Modifier.fillMaxWidth()) { Column(Modifier.padding(8.dp)) {
+            LazyColumn(Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(SWTokens.spaceSm)) {
+                items(drafts, key = { it.id }) { draft -> SWCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(SWTokens.spaceSm)) {
                     Text(draft.content)
-                    Text(when (draft.state) { "confirmed" -> "Published · server confirmed"; "draft" -> "Local draft · not sent"; "sending" -> "Submission outcome unknown · retry safely"; "conflict" -> "Needs attention · cannot retry this operation"; else -> "Not confirmed · retry safely" }, style = MaterialTheme.typography.bodySmall)
+                    SWStatus(when (draft.state) { "confirmed" -> "Published · server confirmed"; "draft" -> "Local draft · not sent"; "sending" -> "Submission outcome unknown · retry safely"; "conflict" -> "Needs attention · cannot retry this operation"; else -> "Not confirmed · retry safely" })
                     if (draft.lastError.isNotEmpty()) Text(draft.lastError, style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         if (draft.state == "draft") TextButton(enabled = !busy, onClick = { onEdit(draft) }) { Text("Edit") }
