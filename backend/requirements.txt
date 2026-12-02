@@ -1,0 +1,15 @@
+fastapi==0.165.0
+uvicorn[standard]==0.55.0
+sqlalchemy==2.1.9
+pydantic==2.14.4
+pydantic-settings==2.16.3
+python-jose[cryptography]==3.5.0
+passlib[bcrypt]==1.9.5
+email-validator==2.4.0
+python-multipart==0.0.34
+httpx==0.29.0
+pillow==13.0.0
+python-dotenv==1.2.4
+pytest==9.2.0
+alembic==1.18.4
+psycopg[binary]==3.3.3

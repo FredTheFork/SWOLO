@@ -1,5 +1,15 @@
-node_modules/
+.venv/
+__pycache__/
+.pytest_cache/
 .env
+*.db
+backend/uploads/
+.gradle/
+build/
+DerivedData/
+*.xcuserstate
+local.properties
+node_modules/
 vite.config.js.timestamp-*.mjs
 vite.config.mjs.timestamp-*.mjs
 vite.config.cjs.timestamp-*.mjs
