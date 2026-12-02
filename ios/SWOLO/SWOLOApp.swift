@@ -23,11 +23,18 @@ import SwiftUI
         if !sessionToken.isEmpty { req.setValue("Bearer \(sessionToken)", forHTTPHeaderField: "Authorization") }
         if let key = idempotencyKey { req.setValue(key, forHTTPHeaderField: "Idempotency-Key") }
         if let body = body { req.httpBody = try JSONSerialization.data(withJSONObject: body); req.setValue("application/json", forHTTPHeaderField: "Content-Type") }
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let result: (Data, URLResponse)
+        do { result = try await URLSession.shared.data(for: req) }
+        catch is URLError { throw ApiError.message("Could not reach the server. Check the API address and that the test server is running. Appetize needs a reachable HTTPS address, not localhost.") }
+        let (data, response) = result
         guard sessionToken == token else { throw ApiError.message("Session changed. Please try again.") }
         guard let http = response as? HTTPURLResponse else { throw ApiError.message("Invalid response") }
         let json = (try? JSONSerialization.jsonObject(with: data)) ?? [:]
-        guard (200..<300).contains(http.statusCode) else { throw ApiError.http(http.statusCode, (json as? [String: Any])?["detail"] as? String ?? "Request failed (\(http.statusCode))") }
+        guard (200..<300).contains(http.statusCode) else {
+            let unavailable = [502, 503, 504].contains(http.statusCode)
+            let message = unavailable ? "Server unavailable (HTTP \(http.statusCode)). Check the API address and that the test server is running. Appetize needs a reachable HTTPS address." : ((json as? [String: Any])?["detail"] as? String ?? "Request failed (\(http.statusCode))")
+            throw ApiError.http(http.statusCode, message)
+        }
         return json
     }
     func run(_ action: @escaping () async throws -> Void) {

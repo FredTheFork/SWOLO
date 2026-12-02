@@ -43,11 +43,16 @@ class Api {
         if (idempotencyKey != null) builder.header("Idempotency-Key", idempotencyKey)
         val payload = body?.toString()?.toRequestBody("application/json".toMediaType())
         builder.method(method, when { payload != null -> payload; method == "POST" -> "".toRequestBody(null); else -> null })
-        http.newCall(builder.build()).execute().use { response ->
+        try { http.newCall(builder.build()).execute().use { response ->
             val raw = response.body?.string() ?: "{}"
             if (sessionToken != token) throw IllegalStateException("Session changed. Please try again.")
-            if (!response.isSuccessful) throw ApiHttpException(response.code, runCatching { JSONObject(raw).optString("detail") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Request failed (${response.code})")
+            if (!response.isSuccessful) {
+                val message = if (response.code in listOf(502, 503, 504)) "Server unavailable (HTTP ${response.code}). Check the API address and that the test server is running. Appetize needs a reachable HTTPS address." else runCatching { JSONObject(raw).optString("detail") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Request failed (${response.code})"
+                throw ApiHttpException(response.code, message)
+            }
             if (raw.trimStart().startsWith("[")) JSONArray(raw) else JSONObject(raw)
+        } } catch (e: java.io.IOException) {
+            throw IllegalStateException("Could not reach the server. Check the API address and that the test server is running. Appetize needs a reachable HTTPS address, not localhost.", e)
         }
     }
 }
