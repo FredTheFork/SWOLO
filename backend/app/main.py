@@ -15,6 +15,7 @@ from .rate_limit import limit
 from .services.notifications import notify
 from .services.post_operations import reserve
 from .services.club_transfer import lock_participants, create_offer, resolve_offer
+from .services.registrations import promote_waitlist
 
 login_limit = limit("login", 10, 300)
 register_limit = limit("register", 15, 3600)
@@ -37,7 +38,12 @@ def club_out(db, c, user):
     membership = db.query(m.ClubMembership).filter_by(club_id=c.id,user_id=user.id).first()
     return {'id':c.id,'name':c.name,'username':c.username,'description':c.description,'location_general':c.location_general,'join_mode':c.join_mode,'is_private':c.is_private,'member_count':db.query(m.ClubMembership).filter_by(club_id=c.id,status='active').count(), 'membership':membership.role if membership and membership.status == 'active' else None, 'membership_status':membership.status if membership else None}
 def event_visible(db, e, user):
-    return not e.deleted_at and not blocked(db,e.organiser_id,user.id) and (e.organiser_id == user.id or e.visibility == 'public' or (e.visibility == 'club_only' and e.club_id and member(db,e.club_id,user.id)))
+    if e.deleted_at or blocked(db,e.organiser_id,user.id): return False
+    if e.organiser_id == user.id or e.visibility == 'public': return True
+    if e.visibility == 'club_only' and e.club_id:
+        club=db.get(m.Club,e.club_id)
+        return bool(club and not club.deleted_at and not blocked(db,club.owner_id,user.id) and member(db,e.club_id,user.id))
+    return False
 def event_out(db, e, user):
     r = db.query(m.Registration).filter_by(event_id=e.id,user_id=user.id).first()
     return {'id':e.id,'title':e.title,'description':e.description,'activity_category':e.activity_category,'location_general':e.location_general,'starts_at':e.starts_at.isoformat()+'Z','duration_minutes':e.duration_minutes,'max_attendance':e.max_attendance,'confirmed_count':db.query(m.Registration).filter_by(event_id=e.id,status='confirmed').count(),'registration':r.status if r else None,'organiser_id':e.organiser_id,'club_id':e.club_id,'is_cancelled':e.is_cancelled}
@@ -239,20 +245,29 @@ def report(body:s.ReportCreate,db:Session=Depends(get_db),user:m.User=Depends(cu
         if target.deleted_at or not post or not post_visible(db,post,user) or blocked(db,user.id,target.author_id): raise HTTPException(404,'Target not found')
     if body.target_type == 'event' and not event_visible(db,target,user): raise HTTPException(404,'Target not found')
     r=m.Report(**body.model_dump(),reporter_id=user.id); db.add(r); save(db); return {'id':r.id,'status':r.status}
+@app.get('/v1/me/registrations', response_model=list[s.RegistrationView])
+def my_registrations(offset:int=Query(default=0,ge=0,le=100000),db:Session=Depends(get_db),user:m.User=Depends(current_user)):
+    """List the caller's active bookings, redacting inaccessible event details."""
+    rows=db.query(m.Registration).filter(m.Registration.user_id==user.id,m.Registration.status.in_(['confirmed','waitlisted'])).order_by(m.Registration.created_at.desc(),m.Registration.id.desc()).offset(offset).limit(100).all()
+    result=[]
+    for r in rows:
+        event=db.get(m.Event,r.event_id)
+        visible=event and event_visible(db,event,user)
+        result.append({'event_id':r.event_id,'status':r.status,'title':event.title if visible else 'Unavailable event','starts_at':event.starts_at.isoformat()+'Z' if visible else None,'details_available':bool(visible)})
+    return result
+
 @app.delete('/v1/events/{event_id}/registration')
 def cancel_registration(event_id:str,db:Session=Depends(get_db),user:m.User=Depends(current_user)):
     if db.bind.dialect.name == 'sqlite':
         db.rollback(); db.connection().exec_driver_sql('BEGIN IMMEDIATE')
     e=db.query(m.Event).filter_by(id=event_id).with_for_update().first()
-    if not e or not event_visible(db,e,user): raise HTTPException(404,'Event not found')
+    # Holders must be able to cancel even when a block or visibility change
+    # makes event details unavailable. This response reveals no event details.
+    if not e: raise HTTPException(404,'Registration not found')
     r=db.query(m.Registration).filter_by(event_id=event_id,user_id=user.id).first()
     if not r or r.status not in ('confirmed','waitlisted'): raise HTTPException(404,'Registration not found')
     was_confirmed=r.status=='confirmed'; r.status='cancelled'; db.flush()
-    if was_confirmed and not e.is_cancelled and e.starts_at>datetime.utcnow():
-        next_up=db.query(m.Registration).filter_by(event_id=event_id,status='waitlisted').order_by(m.Registration.created_at,m.Registration.id).first()
-        if next_up:
-            next_up.status='confirmed'
-            notify(db,next_up.user_id,user.id,'event_waitlist','Event place available',f'Your registration for {e.title} is confirmed.',e.id)
+    if was_confirmed: promote_waitlist(db,e,user.id)
     save(db); return {'status':'cancelled'}
 
 def staff_user(user:m.User=Depends(current_user)):

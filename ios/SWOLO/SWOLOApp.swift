@@ -89,6 +89,7 @@ struct LoginView: View {
 struct HomeView: View {
     @EnvironmentObject var api: API
     @State private var sheet: String? = nil
+    @State private var cancellationEvent: [String:Any]?
     var body: some View {
         TabView {
             NavigationStack { List {
@@ -117,7 +118,7 @@ struct HomeView: View {
                 ForEach(api.events.indices,id:\.self) { i in let event = api.events[i]; VStack(alignment:.leading,spacing:6) {
                     Text(text(event,"title")).font(.headline); Text(text(event,"description")); Text("\(text(event,"starts_at")) · \(text(event,"location_general"))").font(.caption)
                     Text("\(event["confirmed_count"] as? Int ?? 0) confirmed").font(.caption)
-                    if let status = event["registration"] as? String, status != "cancelled" { HStack { Text(status.capitalized); Button("Cancel") { api.run { _ = try await api.request("/v1/events/\(text(event,"id"))/registration",method:"DELETE"); try await api.refresh() } } } }
+                    if let status = event["registration"] as? String, status != "cancelled" { HStack { Text(status.capitalized); Button("Cancel") { cancellationEvent = event }.disabled(api.busy) } }
                     else { Button("Register") { api.run { _ = try await api.request("/v1/events/\(text(event,"id"))/register",method:"POST"); try await api.refresh() } } }
                 }.padding(.vertical,4) }
             }.navigationTitle("Events").toolbar { Button("New event") { sheet = "event" } }.refreshable { api.run { try await api.refresh() } } }.tabItem { Label("Events",systemImage:"calendar") }
@@ -125,6 +126,11 @@ struct HomeView: View {
             NavigationStack { AccountView() }.tabItem { Label("Account", systemImage:"person.crop.circle") }
         }.task { api.run { try await api.refresh() } }
         .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) { CreateView(kind: sheet ?? "post", dismiss: { sheet = nil }) }
+        .confirmationDialog("Cancel this registration? A confirmed place may be offered to someone on the waitlist.",isPresented:Binding(get:{ cancellationEvent != nil },set:{ if !$0 { cancellationEvent = nil } }),titleVisibility:.visible) {
+            Button("Cancel registration",role:.destructive) { if let event = cancellationEvent { api.run {
+                _ = try await api.request("/v1/events/\(text(event,"id"))/registration",method:"DELETE"); cancellationEvent = nil; try await api.refresh()
+            } } }
+        }
     }
 }
 struct CreateView: View {
@@ -190,6 +196,7 @@ struct AccountView: View {
                 Section("Account") {
                     NavigationLink("Notifications") { NotificationsView() }
                     NavigationLink("Club ownership offers") { ClubOwnershipOffersView() }
+                    NavigationLink("My registrations") { MyRegistrationsView() }
                     SignOutButton()
                     Button("Delete account", role: .destructive) { api.run {
                         summary = try await api.request("/v1/me/deletion-summary") as? [String: Any] ?? [:]
@@ -468,6 +475,46 @@ struct ClubOwnershipOffersView: View {
         .task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
         .confirmationDialog("Accept ownership of \(text(accepting ?? [:],"club_name"))? You will be responsible for managing this club.", isPresented:Binding(get:{ accepting != nil },set:{ if !$0 { accepting = nil } }),titleVisibility:.visible) {
             Button("Accept ownership") { if let offer = accepting { api.run { try await act(offer,"accept") } } }
+        }
+    }
+}
+
+
+struct MyRegistrationsView: View {
+    @EnvironmentObject var api: API
+    @State private var registrations: [[String:Any]] = []
+    @State private var offset = 0
+    @State private var loaded = false
+    @State private var cancelling: [String:Any]?
+    func reload() async throws {
+        registrations = try await api.request("/v1/me/registrations?offset=\(offset)") as? [[String:Any]] ?? []
+        loaded = true
+    }
+    var body: some View {
+        List {
+            Text("Online server status. Some event details may be unavailable. If a request loses its connection, refresh before trying again.").font(.footnote)
+            HStack {
+                if offset > 0 { Button("Previous") { api.run { offset -= 100; try await reload() } }.disabled(api.busy) }
+                Button("Next") { api.run { offset += 100; try await reload() } }.disabled(api.busy || offset >= 100000)
+            }
+            if loaded && registrations.isEmpty { Text("No registrations on this page").foregroundStyle(.secondary) }
+            ForEach(registrations.indices, id:\.self) { index in
+                let item = registrations[index]
+                VStack(alignment:.leading,spacing:6) {
+                    Text(text(item,"title")).font(.headline)
+                    if let start = item["starts_at"] as? String { Text(start).font(.caption) }
+                    Text(text(item,"status").capitalized)
+                    Button("Cancel registration",role:.destructive) { cancelling = item }.disabled(api.busy)
+                }
+            }
+        }.navigationTitle("My registrations")
+        .task { api.run { try await reload() } }
+        .refreshable { api.run { try await reload() } }
+        .confirmationDialog("Cancel this registration? A confirmed place may be offered to someone on the waitlist.",isPresented:Binding(get:{ cancelling != nil },set:{ if !$0 { cancelling = nil } }),titleVisibility:.visible) {
+            Button("Cancel registration",role:.destructive) { if let item = cancelling { api.run {
+                _ = try await api.request("/v1/events/\(text(item,"event_id"))/registration",method:"DELETE")
+                cancelling = nil; try await reload(); try await api.refresh()
+            } } }
         }
     }
 }
