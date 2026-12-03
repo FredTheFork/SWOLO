@@ -45,6 +45,25 @@ def test_club_event_capacity_waitlist(client):
     assert client.delete(f'/v1/events/{eid}/registration',headers=b).json()['status']=='cancelled'
     assert client.get('/v1/events',headers=a).json()[0]['registration']=='confirmed'
 
+def test_cancelled_event_status_and_registration_contract(client):
+    """The cancelled state is displayed without preventing holders from cancelling."""
+    from app.database import SessionLocal
+    from app.models import Event
+
+    _, owner = register(client, 'owner')
+    _, holder = register(client, 'holder')
+    _, other = register(client, 'other')
+    event = client.post('/v1/events', headers=owner, json={'title': 'Community event', 'starts_at': '2099-01-01T10:00:00Z'}).json()
+    event_id = event['id']
+    assert client.post(f'/v1/events/{event_id}/register', headers=holder).json()['status'] == 'confirmed'
+    with SessionLocal() as db:
+        db.get(Event, event_id).is_cancelled = True
+        db.commit()
+    listed = client.get('/v1/events', headers=holder).json()[0]
+    assert listed['is_cancelled'] is True and listed['registration'] == 'confirmed'
+    assert client.post(f'/v1/events/{event_id}/register', headers=other).status_code == 409
+    assert client.delete(f'/v1/events/{event_id}/registration', headers=holder).json()['status'] == 'cancelled'
+
 def test_post_permissions_and_block(client):
     aid,a=register(client,'alice'); bid,b=register(client,'bobby')
     p=client.post('/v1/posts',headers=a,json={'content':'Hello community','visibility':'followers'}).json()

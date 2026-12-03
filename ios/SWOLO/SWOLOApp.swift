@@ -2,7 +2,7 @@ import SwiftUI
 
 @main struct SWOLOApp: App {
     @StateObject private var api = API()
-    var body: some Scene { WindowGroup { RootView().environmentObject(api) } }
+    var body: some Scene { WindowGroup { RootView().environmentObject(api).tint(SWTokens.interactive) } }
 }
 
 @MainActor final class API: ObservableObject {
@@ -16,6 +16,7 @@ import SwiftUI
     @Published var posts: [[String: Any]] = []
     @Published var clubs: [[String: Any]] = []
     @Published var events: [[String: Any]] = []
+    @Published var hasLoadedCommunity = false
     func request(_ path: String, method: String = "GET", body: [String: Any]? = nil, idempotencyKey: String? = nil) async throws -> Any {
         guard let url = URL(string: base.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + path), ["http", "https"].contains(url.scheme ?? "") else { throw ApiError.message("Invalid API address") }
         let sessionToken = token
@@ -32,20 +33,27 @@ import SwiftUI
         let json = (try? JSONSerialization.jsonObject(with: data)) ?? [:]
         guard (200..<300).contains(http.statusCode) else {
             let unavailable = [502, 503, 504].contains(http.statusCode)
-            let message = unavailable ? "Server unavailable (HTTP \(http.statusCode)). Check the API address and that the test server is running. Appetize needs a reachable HTTPS address." : ((json as? [String: Any])?["detail"] as? String ?? "Request failed (\(http.statusCode))")
+            let message = unavailable ? "Server unavailable (HTTP \(http.statusCode)). Check the API address and that the test server is running. Appetize needs a reachable HTTPS address." : safeServerMessage(json, status: http.statusCode)
             throw ApiError.http(http.statusCode, message)
         }
         return json
     }
+    func runAwait(_ action: @escaping () async throws -> Void) async {
+        activeRequests += 1; busy = true; error = ""
+        defer { activeRequests -= 1; busy = activeRequests > 0 }
+        do { try await action() } catch { self.error = error.localizedDescription }
+    }
     func run(_ action: @escaping () async throws -> Void) {
-        Task { activeRequests += 1; busy = true; error = ""; defer { activeRequests -= 1; busy = activeRequests > 0 }; do { try await action() } catch { self.error = error.localizedDescription } }
+        Task { await runAwait(action) }
     }
     func refresh() async throws {
-        posts = try await request("/v1/posts") as? [[String: Any]] ?? []
-        clubs = try await request("/v1/clubs") as? [[String: Any]] ?? []
-        events = try await request("/v1/events") as? [[String: Any]] ?? []
+        let newPosts = try await request("/v1/posts") as? [[String: Any]] ?? []
+        let newClubs = try await request("/v1/clubs") as? [[String: Any]] ?? []
+        let newEvents = try await request("/v1/events") as? [[String: Any]] ?? []
+        posts = newPosts; clubs = newClubs; events = newEvents; hasLoadedCommunity = true
     }
-    func forgetSession() { token = ""; accountID = ""; posts = []; clubs = []; events = [] }
+    func invalidateCommunity() { posts = []; clubs = []; events = []; hasLoadedCommunity = false }
+    func forgetSession() { token = ""; accountID = ""; invalidateCommunity() }
     func signOut() throws {
         let scope = draftScope
         defer { forgetSession() }
@@ -53,14 +61,27 @@ import SwiftUI
     }
 }
 enum ApiError: LocalizedError { case message(String), http(Int, String); var errorDescription: String? { switch self { case .message(let value): return value; case .http(_,let value): return value } } }
+/// FastAPI validation errors include submitted input; only display the field and message.
+func safeServerMessage(_ body: Any, status: Int) -> String {
+    let fallback = "Request failed (\(status))"
+    guard let detail = (body as? [String: Any])?["detail"] else { return fallback }
+    if let message = detail as? String, !message.isEmpty { return message }
+    guard let entries = detail as? [[String: Any]] else { return fallback }
+    let messages = entries.prefix(3).compactMap { item -> String? in
+        guard let message = item["msg"] as? String, !message.isEmpty else { return nil }
+        let field = (item["loc"] as? [String])?.last ?? ""
+        return field.isEmpty || field == "body" ? message : "\(field.replacingOccurrences(of: "_", with: " ")): \(message)"
+    }
+    return messages.isEmpty ? fallback : messages.joined(separator: "\n")
+}
 func text(_ item: [String: Any], _ key: String) -> String { item[key] as? String ?? "" }
 
 struct RootView: View {
     @EnvironmentObject var api: API
     var body: some View {
         Group { if api.token.isEmpty { LoginView() } else { HomeView() } }
-            .overlay(alignment: .bottom) { if api.busy { ProgressView().padding().background(.regularMaterial).cornerRadius(12) } }
-            .alert("Request failed", isPresented: Binding(get: { !api.error.isEmpty }, set: { if !$0 { api.error = "" } })) { Button("OK") { api.error = "" } } message: { Text(api.error) }
+            .overlay(alignment: .bottom) { if api.busy { ProgressView().padding(SWTokens.spaceLg).background(.regularMaterial, in: RoundedRectangle(cornerRadius: SWTokens.radiusMedium)).accessibilityLabel("Loading") } }
+            .alert("Notice", isPresented: Binding(get: { !api.error.isEmpty }, set: { if !$0 { api.error = "" } })) { Button("OK") { api.error = "" } } message: { Text(api.error) }
     }
 }
 struct LoginView: View {
@@ -70,27 +91,61 @@ struct LoginView: View {
     @State private var username = ""
     @State private var name = ""
     @State private var register = false
+    @State private var validateFields = false
+    private var baseError: String? { api.base.isEmpty ? "Enter an API address" : nil }
+    private var emailError: String? { email.isEmpty ? "Enter an email address" : nil }
+    private var passwordError: String? {
+        if password.isEmpty { return "Enter a password" }
+        if password.unicodeScalars.count > 128 || (register && password.unicodeScalars.count < 10) {
+            return register ? "Password must be 10 to 128 characters" : "Password must be 128 characters or fewer"
+        }
+        return nil
+    }
+    private var usernameError: String? { username.unicodeScalars.count < 3 || username.unicodeScalars.count > 30 ? "Username must be 3 to 30 characters" : nil }
+    private var nameError: String? { name.unicodeScalars.count < 1 || name.unicodeScalars.count > 100 ? "Display name must be 1 to 100 characters" : nil }
     var body: some View {
-        NavigationStack { Form {
-            Section("Connect with your fitness community") {
-                TextField("API address", text: $api.base).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled()
-                TextField("Email", text: $email).textInputAutocapitalization(.never).keyboardType(.emailAddress).autocorrectionDisabled()
-                SecureField("Password", text: $password)
-                if register { TextField("Username", text: $username).textInputAutocapitalization(.never).autocorrectionDisabled(); TextField("Display name", text: $name) }
-                Button(register ? "Create account" : "Sign in") {
-                    api.run {
-                        var body: [String: Any] = ["email":email,"password":password]
-                        if register { body["username"] = username; body["display_name"] = name }
-                        let result = try await api.request(register ? "/v1/auth/register" : "/v1/auth/login", method: "POST", body: body) as? [String: Any]
-                        guard let token = result?["access_token"] as? String, let account = result?["user"] as? [String: Any], let id = account["id"] as? String, !id.isEmpty else { throw ApiError.message("Invalid sign-in response") }
-                        api.accountID = id; api.token = token
-                        try await api.refresh()
-                    }
-                }.disabled(api.busy)
-                Button(register ? "Already have an account? Sign in" : "Create an account") { register.toggle() }
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: SWTokens.spaceLg) {
+                    VStack(alignment: .leading, spacing: SWTokens.spaceSm) {
+                        Text("SWOLO").font(SWType.display)
+                        Text("Connect with your fitness community").font(.title3).foregroundStyle(SWTokens.textSecondary)
+                    }.padding(.vertical, SWTokens.spaceLg)
+                    VStack(spacing: SWTokens.spaceMd) {
+                        SWField(title: "API address (required)", error: validateFields ? baseError : nil) { TextField("API address", text: $api.base).textInputAutocapitalization(.never).keyboardType(.URL).autocorrectionDisabled() }.swInputSurface()
+                        SWField(title: "Email (required)", error: validateFields ? emailError : nil) { TextField("Email", text: $email).textContentType(.emailAddress).textInputAutocapitalization(.never).keyboardType(.emailAddress).autocorrectionDisabled() }.swInputSurface()
+                        SWField(title: "Password (required)", error: validateFields ? passwordError : nil) { SecureField("Password", text: $password).textContentType(register ? .newPassword : .password) }.swInputSurface()
+                        if register {
+                            SWField(title: "Username (required)", error: validateFields ? usernameError : nil) { TextField("Username", text: $username).textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled() }.swInputSurface()
+                            SWField(title: "Display name (required)", error: validateFields ? nameError : nil) { TextField("Display name", text: $name).textContentType(.name) }.swInputSurface()
+                        }
+                    }.disabled(api.busy)
+                    Button(api.busy ? "Working…" : (register ? "Create account" : "Sign in")) {
+                        validateFields = true
+                        guard baseError == nil, emailError == nil, passwordError == nil,
+                              (!register || (usernameError == nil && nameError == nil)) else { return }
+                        api.run {
+                            var body: [String: Any] = ["email":email,"password":password]
+                            if register { body["username"] = username; body["display_name"] = name }
+                            let result = try await api.request(register ? "/v1/auth/register" : "/v1/auth/login", method: "POST", body: body) as? [String: Any]
+                            guard let token = result?["access_token"] as? String, let account = result?["user"] as? [String: Any], let id = account["id"] as? String, !id.isEmpty else { throw ApiError.message("Invalid sign-in response") }
+                            api.accountID = id; api.token = token
+                            try await api.refresh()
+                        }
+                    }.buttonStyle(SWPrimaryButtonStyle()).disabled(api.busy)
+                    Button(register ? "Already have an account? Sign in" : "Create an account") { register.toggle(); validateFields = false }
+                        .disabled(api.busy).frame(minHeight: SWTokens.sizeControl)
+                    Text("Development preview. Use only a trusted backend; production requires HTTPS.")
+                        .font(SWType.metadata).foregroundStyle(SWTokens.textSecondary)
+                }
+                .frame(maxWidth: SWTokens.sizeContentMax)
+                .padding(SWTokens.spaceXl)
+                .frame(maxWidth: .infinity)
             }
-            Section { Text("Development preview. Use only a trusted backend; production requires HTTPS.").font(.footnote).foregroundStyle(.secondary) }
-        }.navigationTitle("SWOLO") }
+            .scrollDismissesKeyboard(.interactively)
+            .background(SWTokens.background)
+            .navigationTitle("")
+        }
     }
 }
 struct HomeView: View {
@@ -101,41 +156,53 @@ struct HomeView: View {
         TabView {
             NavigationStack { List {
                 NavigationLink("Local post drafts") { DraftsView() }
-                if api.posts.isEmpty { Text("No posts yet. Start the conversation.").foregroundStyle(.secondary) }
-                ForEach(api.posts.indices, id: \.self) { i in let post = api.posts[i]; VStack(alignment: .leading, spacing: 8) {
-                    Text((post["author"] as? [String: Any]).map { text($0,"display_name") } ?? "Member").font(.headline)
-                    Text(text(post,"content")); HStack { Text("\(post["likes"] as? Int ?? 0) likes").foregroundStyle(.secondary); Spacer(); Button("Like") { api.run { _ = try await api.request("/v1/posts/\(text(post,"id"))/like", method:"POST"); try await api.refresh() } } }
-                }.padding(.vertical, 4) }
-            }.navigationTitle("Community").toolbar { ToolbarItem(placement:.primaryAction) { Button("New post") { sheet = "post" } }; ToolbarItem(placement:.secondaryAction) { SignOutButton() } }.refreshable { api.run { try await api.refresh() } } }
+                if !api.hasLoadedCommunity {
+                    SWContentState(message: api.busy ? "Loading…" : "Could not load. Try again.", loading: api.busy, retry: { api.run { try await api.refresh() } }).swCardRow()
+                } else if api.posts.isEmpty { SWContentState(message: "No posts yet. Start the conversation.").swCardRow() }
+                ForEach(api.posts.indices, id: \.self) { i in
+                    let post = api.posts[i]
+                    SWPost(author: (post["author"] as? [String: Any]).map { text($0,"display_name") } ?? "Member",
+                           timestamp: swDisplayDate(text(post,"created_at")), content: text(post,"content"), likes: post["likes"] as? Int ?? 0, busy: api.busy) {
+                        api.run { _ = try await api.request("/v1/posts/\(text(post,"id"))/like", method:"POST"); try await api.refresh() }
+                    }.swCardRow()
+                }
+            }.swScreen().listStyle(.insetGrouped).navigationTitle("Community").toolbar { ToolbarItem(placement:.primaryAction) { Button("New post") { sheet = "post" } }; ToolbarItem(placement:.secondaryAction) { SignOutButton() } }.refreshable { await api.runAwait { try await api.refresh() } } }
                 .tabItem { Label("Feed", systemImage:"house") }
             NavigationStack { List {
-                if api.clubs.isEmpty { Text("No clubs yet.").foregroundStyle(.secondary) }
-                ForEach(api.clubs.indices, id:\.self) { i in let club = api.clubs[i]; VStack(alignment:.leading, spacing:6) {
-                    Text(text(club,"name")).font(.headline); Text(text(club,"description")); Text(text(club,"location_general")).foregroundStyle(.secondary)
+                if !api.hasLoadedCommunity {
+                    SWContentState(message: api.busy ? "Loading…" : "Could not load. Try again.", loading: api.busy, retry: { api.run { try await api.refresh() } }).swCardRow()
+                } else if api.clubs.isEmpty { SWContentState(message: "No clubs yet.").swCardRow() }
+                ForEach(api.clubs.indices, id:\.self) { i in let club = api.clubs[i]; VStack(alignment:.leading, spacing:SWTokens.spaceSm) {
+                    SWListingSummary(title: text(club,"name"), detail: text(club,"description"), metadata: [text(club,"location_general")])
                     if let membership = club["membership"] as? String {
-                        Text("Member · \(membership)").font(.caption)
+                        SWStatus(text: "Member · \(membership)")
                         if membership == "owner" || membership == "admin" { NavigationLink("Membership requests") { ClubRequestsView(clubID:text(club,"id")) } }
                         if membership == "owner" { NavigationLink("Offer club ownership") { ClubTransferMembersView(clubID:text(club,"id")) } }
-                    } else if text(club,"membership_status") == "pending" { Text("Membership request pending").font(.caption) }
-                    else { Button("Join / request") { api.run { let result = try await api.request("/v1/clubs/\(text(club,"id"))/join", method:"POST") as? [String:Any]; if text(result ?? [:],"status") == "pending" { api.error = "Request submitted; an administrator must approve it." }; try await api.refresh() } } }
-                }.padding(.vertical,4) }
-            }.navigationTitle("Clubs").toolbar { Button("New club") { sheet = "club" } }.refreshable { api.run { try await api.refresh() } } }.tabItem { Label("Clubs",systemImage:"person.3") }
+                    } else if text(club,"membership_status") == "pending" { SWStatus(text: "Membership request pending") }
+                    else { SWOutlinedAction(title: "Join / request", accessibilityName: "Join or request to join \(text(club,"name"))", enabled: !api.busy) { api.run { let result = try await api.request("/v1/clubs/\(text(club,"id"))/join", method:"POST") as? [String:Any]; if text(result ?? [:],"status") == "pending" { api.error = "Request submitted; an administrator must approve it." }; try await api.refresh() } } }
+                }.swCardRow() }
+            }.swScreen().listStyle(.insetGrouped).navigationTitle("Clubs").toolbar { Button("New club") { sheet = "club" } }.refreshable { await api.runAwait { try await api.refresh() } } }.tabItem { Label("Clubs",systemImage:"person.3") }
             NavigationStack { List {
-                if api.events.isEmpty { Text("No events yet.").foregroundStyle(.secondary) }
-                ForEach(api.events.indices,id:\.self) { i in let event = api.events[i]; VStack(alignment:.leading,spacing:6) {
-                    Text(text(event,"title")).font(.headline); Text(text(event,"description")); Text("\(text(event,"starts_at")) · \(text(event,"location_general"))").font(.caption)
-                    Text("\(event["confirmed_count"] as? Int ?? 0) confirmed").font(.caption)
-                    if let status = event["registration"] as? String, status != "cancelled" { HStack { Text(status.capitalized); Button("Cancel") { cancellationEvent = event }.disabled(api.busy) } }
-                    else { Button("Register") { api.run { _ = try await api.request("/v1/events/\(text(event,"id"))/register",method:"POST"); try await api.refresh() } } }
-                }.padding(.vertical,4) }
-            }.navigationTitle("Events").toolbar { Button("New event") { sheet = "event" } }.refreshable { api.run { try await api.refresh() } } }.tabItem { Label("Events",systemImage:"calendar") }
+                if !api.hasLoadedCommunity {
+                    SWContentState(message: api.busy ? "Loading…" : "Could not load. Try again.", loading: api.busy, retry: { api.run { try await api.refresh() } }).swCardRow()
+                } else if api.events.isEmpty { SWContentState(message: "No events yet.").swCardRow() }
+                ForEach(api.events.indices,id:\.self) { i in let event = api.events[i]; VStack(alignment:.leading,spacing:SWTokens.spaceSm) {
+                    SWEventSummary(title: text(event,"title"), detail: text(event,"description"), start: swDisplayDate(text(event,"starts_at")), location: text(event,"location_general"), confirmedCount: event["confirmed_count"] as? Int, isCancelled: (event["is_cancelled"] as? Bool) == true)
+                    if let status = event["registration"] as? String, status != "cancelled" {
+                        SWStatus(text: status.capitalized)
+                        Button("Cancel registration") { cancellationEvent = event }.disabled(api.busy).accessibilityLabel("Cancel registration for \(text(event,"title"))")
+                    }
+                    else { SWOutlinedAction(title: "Register", accessibilityName: "Register for \(text(event,"title"))", enabled: !api.busy && (event["is_cancelled"] as? Bool) != true) { api.run { _ = try await api.request("/v1/events/\(text(event,"id"))/register",method:"POST"); try await api.refresh() } } }
+                }.swCardRow() }
+            }.swScreen().listStyle(.insetGrouped).navigationTitle("Events").toolbar { Button("New event") { sheet = "event" } }.refreshable { await api.runAwait { try await api.refresh() } } }.tabItem { Label("Events",systemImage:"calendar") }
             NavigationStack { PeopleView() }.tabItem { Label("People", systemImage:"person.2") }
             NavigationStack { AccountView() }.tabItem { Label("Account", systemImage:"person.crop.circle") }
         }.task { api.run { try await api.refresh() } }
         .sheet(isPresented: Binding(get: { sheet != nil }, set: { if !$0 { sheet = nil } })) { CreateView(kind: sheet ?? "post", dismiss: { sheet = nil }) }
-        .confirmationDialog("Cancel this registration? A confirmed place may be offered to someone on the waitlist.",isPresented:Binding(get:{ cancellationEvent != nil },set:{ if !$0 { cancellationEvent = nil } }),titleVisibility:.visible) {
+        .confirmationDialog("Cancel registration for \(text(cancellationEvent ?? [:],"title"))? A confirmed place may be offered to someone on the waitlist.",isPresented:Binding(get:{ cancellationEvent != nil },set:{ if !$0 { cancellationEvent = nil } }),titleVisibility:.visible) {
             Button("Cancel registration",role:.destructive) { if let event = cancellationEvent { api.run {
-                _ = try await api.request("/v1/events/\(text(event,"id"))/registration",method:"DELETE"); cancellationEvent = nil; try await api.refresh()
+                _ = try await api.request("/v1/events/\(text(event,"id"))/registration",method:"DELETE")
+                cancellationEvent = nil; api.invalidateCommunity(); try await api.refresh()
             } } }
         }
     }
@@ -150,17 +217,49 @@ struct CreateView: View {
     @State private var location = ""
     @State private var capacity = ""
     @State private var date = Date().addingTimeInterval(86400)
+    @State private var postError: String?
+    @State private var validateFields = false
+    private var titleError: String? { title.unicodeScalars.count < 1 || title.unicodeScalars.count > 200 ? "Enter a name of 1 to 200 characters" : nil }
+    private var usernameError: String? {
+        let valid = username.range(of: "^[a-z0-9_]{3,50}$", options: .regularExpression) != nil
+        return valid ? nil : "Use 3 to 50 lowercase letters, numbers or underscores"
+    }
+    private var descriptionError: String? { description.unicodeScalars.count > 3000 ? "Description must be 3000 characters or fewer" : nil }
+    private var locationError: String? {
+        let limit = kind == "club" ? 100 : 200
+        return location.unicodeScalars.count > limit ? "Location must be \(limit) characters or fewer" : nil
+    }
+    private var capacityError: String? {
+        if capacity.isEmpty { return nil }
+        guard let n = Int(capacity), (1...10000).contains(n) else { return "Capacity must be between 1 and 10000" }
+        return nil
+    }
     var body: some View { NavigationStack { Form {
-        if kind == "post" { Text("This is a local draft. Nothing is published until you submit it from Local post drafts."); TextField("Share a community moment", text:$description, axis:.vertical) }
-        else {
-            TextField(kind == "club" ? "Club name" : "Event title",text:$title)
-            if kind == "club" { TextField("Club username (lowercase, underscores)",text:$username).textInputAutocapitalization(.never).autocorrectionDisabled() }
-            TextField("Description",text:$description,axis:.vertical); TextField("Town or general area",text:$location)
-            if kind == "event" { DatePicker("Start",selection:$date); TextField("Capacity (optional)",text:$capacity).keyboardType(.numberPad) }
+        if kind == "post" {
+            Text("This is a local draft. Nothing is published until you submit it from Local post drafts.").font(SWType.supporting).foregroundStyle(SWTokens.textSecondary)
+            SWField(title: "Your post (required)", error: postError) {
+                TextField("Share a community moment", text:$description, axis:.vertical)
+                    .onChange(of: description) { _ in postError = nil }
+            }.swInputSurface()
         }
-    }.navigationTitle("New \(kind)").toolbar {
-        ToolbarItem(placement:.cancellationAction) { Button("Cancel", action:dismiss) }
-        ToolbarItem(placement:.confirmationAction) { Button(kind == "post" ? "Save draft" : "Publish") { api.run {
+        else {
+            SWField(title: kind == "club" ? "Club name (required)" : "Event title (required)", error: validateFields ? titleError : nil) { TextField(kind == "club" ? "Club name" : "Event title",text:$title) }.swInputSurface()
+            if kind == "club" { SWField(title: "Club username (required; lowercase, underscores)", error: validateFields ? usernameError : nil) { TextField("Club username",text:$username).textInputAutocapitalization(.never).autocorrectionDisabled() }.swInputSurface() }
+            SWField(title: "Description", error: validateFields ? descriptionError : nil) { TextField("Description",text:$description,axis:.vertical) }.swInputSurface(); SWField(title: "Town or general area", error: validateFields ? locationError : nil) { TextField("Town or general area",text:$location) }.swInputSurface()
+            if kind == "event" { DatePicker("Start (required)",selection:$date).swInputSurface(); SWField(title: "Capacity (optional)", error: validateFields ? capacityError : nil) { TextField("Capacity (optional)",text:$capacity).keyboardType(.numberPad) }.swInputSurface() }
+        }
+    }.disabled(api.busy).swScreen().navigationTitle("New \(kind)").toolbar {
+        ToolbarItem(placement:.cancellationAction) { Button("Cancel", action:dismiss).disabled(api.busy) }
+        ToolbarItem(placement:.confirmationAction) { Button(api.busy ? "Working…" : (kind == "post" ? "Save draft" : "Publish")) {
+            if kind == "post" && (description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || description.count > 3000 || description.contains("\0")) {
+                postError = "Write a post of up to 3000 characters"; return
+            }
+            if kind != "post" {
+                validateFields = true
+                guard titleError == nil, descriptionError == nil, locationError == nil,
+                      (kind != "club" || usernameError == nil), (kind != "event" || capacityError == nil) else { return }
+            }
+            api.run {
             var body:[String:Any]
             if kind == "post" {
                 guard !description.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, description.count <= 3000, !description.contains("\0") else { throw ApiError.message("Write a post of up to 3000 characters") }
@@ -170,36 +269,60 @@ struct CreateView: View {
             else { body = ["title":title,"description":description,"location_general":location,"starts_at":ISO8601DateFormatter().string(from:date)]; if !capacity.isEmpty { guard let n = Int(capacity), n > 0 else { throw ApiError.message("Capacity must be a positive number") }; body["max_attendance"] = n } }
             _ = try await api.request("/v1/\(kind == "post" ? "posts" : kind == "club" ? "clubs" : "events")",method:"POST",body:body); dismiss(); try await api.refresh()
         } }.disabled(api.busy) }
-    } } }
+    }.interactiveDismissDisabled(api.busy) } }
 }
 
 struct AccountView: View {
     @EnvironmentObject var api: API
     @State private var name = ""
+    @State private var username = ""
     @State private var bio = ""
     @State private var location = ""
     @State private var isPrivate = false
     @State private var showLocation = false
     @State private var restrictDiscovery = false
     @State private var loaded = false
+    @State private var profileSaved = false
+    @State private var validateProfile = false
+    private var nameError: String? { name.isEmpty || name.unicodeScalars.count > 100 ? "Display name must be 1 to 100 characters" : nil }
+    private var bioError: String? { bio.unicodeScalars.count > 1000 ? "Biography must be 1000 characters or fewer" : nil }
+    private var locationError: String? { location.unicodeScalars.count > 100 ? "General location must be 100 characters or fewer" : nil }
     @State private var deleting = false
     @State private var password = ""
     @State private var confirmation = ""
     @State private var summary: [String: Any] = [:]
+    func loadProfile() async throws {
+        let result = try await api.request("/v1/me") as? [String: Any] ?? [:]
+        name = text(result,"display_name"); username = text(result,"username"); bio = text(result,"bio"); location = text(result,"location_general"); isPrivate = result["is_private"] as? Bool ?? false; showLocation = result["show_location"] as? Bool ?? false; restrictDiscovery = result["restrict_discovery"] as? Bool ?? false; loaded = true
+    }
     var body: some View {
         Form {
             if loaded {
+                Section {
+                    SWProfileHeader(name: name, username: username)
+                        .listRowBackground(Color.clear)
+                }
                 Section("Profile") {
-                    TextField("Display name", text: $name)
-                    TextField("Biography", text: $bio, axis: .vertical)
-                    TextField("General location", text: $location)
+                    SWField(title: "Display name (required)", error: validateProfile ? nameError : nil) { TextField("Display name", text: $name).textContentType(.name) }.swInputSurface()
+                    SWField(title: "Biography", error: validateProfile ? bioError : nil) { TextField("Biography", text: $bio, axis: .vertical) }.swInputSurface()
+                    SWField(title: "General location", error: validateProfile ? locationError : nil) { TextField("General location", text: $location) }.swInputSurface()
+                }.disabled(api.busy)
+                Section("Privacy") {
                     Toggle("Private account", isOn: $isPrivate)
                     Toggle("Show general location on profile", isOn: $showLocation)
                     Toggle("Hide from people discovery", isOn: $restrictDiscovery)
-                    Button("Save profile") { api.run {
-                        _ = try await api.request("/v1/me", method: "PUT", body: ["display_name":name,"bio":bio,"location_general":location,"is_private":isPrivate,"show_location":showLocation,"restrict_discovery":restrictDiscovery])
-                    } }.disabled(api.busy)
-                }
+                }.disabled(api.busy)
+                Section {
+                    Button(api.busy ? "Working…" : "Save profile") {
+                        profileSaved = false; validateProfile = true
+                        guard nameError == nil, bioError == nil, locationError == nil else { return }
+                        api.run {
+                            _ = try await api.request("/v1/me", method: "PUT", body: ["display_name":name,"bio":bio,"location_general":location,"is_private":isPrivate,"show_location":showLocation,"restrict_discovery":restrictDiscovery])
+                            profileSaved = true
+                        }
+                    }.buttonStyle(SWPrimaryButtonStyle()).disabled(api.busy)
+                    if profileSaved { Text("Profile saved").font(SWType.supporting).foregroundStyle(SWTokens.textSecondary) }
+                }.disabled(api.busy)
                 Section("Account") {
                     NavigationLink("Notifications") { NotificationsView() }
                     NavigationLink("Club ownership offers") { ClubOwnershipOffersView() }
@@ -210,27 +333,32 @@ struct AccountView: View {
                         deleting = true
                     } }.disabled(api.busy)
                 }
-            } else { Text("Loading profile…") }
-        }.navigationTitle("Account").task {
-            api.run {
-                let result = try await api.request("/v1/me") as? [String: Any] ?? [:]
-                name = text(result,"display_name"); bio = text(result,"bio"); location = text(result,"location_general"); isPrivate = result["is_private"] as? Bool ?? false; showLocation = result["show_location"] as? Bool ?? false; restrictDiscovery = result["restrict_discovery"] as? Bool ?? false; loaded = true
-            }
-        }.sheet(isPresented: $deleting) {
+            } else if api.busy { ProgressView("Loading profile…") }
+            else { Button("Retry loading profile") { api.run { try await loadProfile() } } }
+        }.swScreen().navigationTitle("Account").task {
+            api.run { try await loadProfile() }
+        }
+        .onChange(of: name) { _ in profileSaved = false }
+        .onChange(of: bio) { _ in profileSaved = false }
+        .onChange(of: location) { _ in profileSaved = false }
+        .onChange(of: isPrivate) { _ in profileSaved = false }
+        .onChange(of: showLocation) { _ in profileSaved = false }
+        .onChange(of: restrictDiscovery) { _ in profileSaved = false }
+        .sheet(isPresented: $deleting, onDismiss: { password = ""; confirmation = "" }) {
             NavigationStack { Form {
                 Section("Permanent deletion") {
                     Text(text(summary,"warning"))
                     Text("Owned clubs: \(summary["owned_clubs"] as? Int ?? 0). Organised events: \(summary["organised_events"] as? Int ?? 0). Posts: \(summary["posts"] as? Int ?? 0).")
-                    SecureField("Password", text: $password)
-                    TextField("Type DELETE to confirm", text: $confirmation).textInputAutocapitalization(.characters).autocorrectionDisabled()
-                    Button("Permanently delete account", role: .destructive) {
+                    SWField(title: "Password (required)") { SecureField("Password", text: $password).textContentType(.password) }.swInputSurface()
+                    SWField(title: "Type DELETE to confirm (required)") { TextField("Type DELETE to confirm", text: $confirmation).textInputAutocapitalization(.characters).autocorrectionDisabled() }.swInputSurface()
+                    Button(api.busy ? "Working…" : "Permanently delete account", role: .destructive) {
                         api.run {
                             _ = try await api.request("/v1/me/delete", method: "POST", body: ["password":password,"confirmation":confirmation])
                             password = ""; deleting = false; try api.signOut()
                         }
                     }.disabled(confirmation != "DELETE" || password.isEmpty || api.busy)
-                }
-            }.navigationTitle("Delete account").toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { password = ""; confirmation = ""; deleting = false } } } }
+                }.disabled(api.busy)
+            }.swScreen().navigationTitle("Delete account").toolbar { ToolbarItem(placement:.cancellationAction) { Button("Cancel") { password = ""; confirmation = ""; deleting = false }.disabled(api.busy) } }.interactiveDismissDisabled(api.busy) }
         }
     }
 }
@@ -243,53 +371,57 @@ struct PeopleView: View {
     @State private var loaded = false
     @State private var pendingBlock: [String: Any]?
     func reload() async throws {
-        people = try await api.request("/v1/people") as? [[String: Any]] ?? []
-        requests = try await api.request("/v1/follow-requests") as? [[String: Any]] ?? []
-        blocks = try await api.request("/v1/blocks") as? [[String: Any]] ?? []
-        loaded = true
+        let newPeople = try await api.request("/v1/people") as? [[String: Any]] ?? []
+        let newRequests = try await api.request("/v1/follow-requests") as? [[String: Any]] ?? []
+        let newBlocks = try await api.request("/v1/blocks") as? [[String: Any]] ?? []
+        people = newPeople; requests = newRequests; blocks = newBlocks; loaded = true
     }
     var body: some View {
         List {
-            if !loaded { Text("Loading people…") }
+            if !loaded {
+                if api.busy { ProgressView("Loading people…") }
+                else { Button("Retry loading people") { api.run { try await reload() } } }
+            }
             Section("Follow requests") {
-                if requests.isEmpty && loaded { Text("No follow requests").foregroundStyle(.secondary) }
+                if requests.isEmpty && loaded { SWContentState(message: "No follow requests") }
                 ForEach(requests.indices, id: \.self) { i in
                     let person = requests[i]
-                    HStack { Text(text(person,"display_name")); Spacer(); Button("Approve") { api.run {
-                        _ = try await api.request("/v1/people/\(text(person,"id"))/approve-follower", method:"POST"); try await reload()
-                    } } }
+                    VStack(alignment: .leading, spacing: SWTokens.spaceXs) {
+                        SWIdentity(name: text(person,"display_name"))
+                        Button("Approve") { api.run {
+                            _ = try await api.request("/v1/people/\(text(person,"id"))/approve-follower", method:"POST"); try await reload()
+                        } }.disabled(api.busy).accessibilityLabel("Approve follow request from \(text(person,"display_name"))")
+                    }.swCardRow()
                 }
             }
             Section("Discover people") {
-                if people.isEmpty && loaded { Text("No people found").foregroundStyle(.secondary) }
+                if people.isEmpty && loaded { SWContentState(message: "No people found") }
                 ForEach(people.indices, id: \.self) { i in
                     let person = people[i]
-                    VStack(alignment:.leading,spacing:5) {
-                        Text(text(person,"display_name")).font(.headline); Text("@\(text(person,"username"))").foregroundStyle(.secondary)
-                        if !text(person,"location_general").isEmpty { Text(text(person,"location_general")) }
-                        HStack {
-                            let status = text(person,"following_status")
-                            Button(status.isEmpty ? "Follow" : status == "pending" ? "Cancel request" : "Unfollow") { api.run {
-                                _ = try await api.request("/v1/people/\(text(person,"id"))/follow", method:status.isEmpty ? "POST" : "DELETE"); try await reload()
-                            } }
-                            Spacer(); Button("Block", role:.destructive) { pendingBlock = person }
-                        }
-                    }
+                    let status = text(person,"following_status")
+                    SWPeopleCard(name: text(person,"display_name"), username: text(person,"username"), location: text(person,"location_general"), status: status, busy: api.busy, onFollow: {
+                        api.run { _ = try await api.request("/v1/people/\(text(person,"id"))/follow", method:status.isEmpty ? "POST" : "DELETE"); try await reload() }
+                    }, onBlock: { pendingBlock = person }).swCardRow()
                 }
             }
             Section("Blocked accounts") {
-                if blocks.isEmpty && loaded { Text("No blocked accounts").foregroundStyle(.secondary) }
+                if blocks.isEmpty && loaded { SWContentState(message: "No blocked accounts") }
                 ForEach(blocks.indices, id: \.self) { i in let person = blocks[i]
-                    HStack { Text(text(person,"display_name")); Spacer(); Button("Unblock") { api.run {
-                        _ = try await api.request("/v1/people/\(text(person,"id"))/block", method:"DELETE"); try await reload()
-                    } } }
+                    VStack(alignment: .leading, spacing: SWTokens.spaceXs) {
+                        SWIdentity(name: text(person,"display_name"))
+                        Button("Unblock") { api.run {
+                            _ = try await api.request("/v1/people/\(text(person,"id"))/block", method:"DELETE"); try await reload()
+                        } }.disabled(api.busy).accessibilityLabel("Unblock \(text(person,"display_name"))")
+                    }.swCardRow()
                 }
             }
-        }.navigationTitle("People").task { api.run { try await reload() } }
-        .refreshable { api.run { try await reload() } }
+        }.buttonStyle(.borderless).swScreen().navigationTitle("People").task { api.run { try await reload() } }
+        .refreshable { await api.runAwait { try await reload() } }
         .confirmationDialog("Block this account? Both follow relationships will be removed.", isPresented: Binding(get:{ pendingBlock != nil },set:{ if !$0 { pendingBlock = nil } }), titleVisibility:.visible) {
             Button("Block", role:.destructive) { if let person = pendingBlock { api.run {
-                _ = try await api.request("/v1/people/\(text(person,"id"))/block",method:"POST"); pendingBlock = nil; try await reload(); try await api.refresh()
+                _ = try await api.request("/v1/people/\(text(person,"id"))/block",method:"POST")
+                pendingBlock = nil; people = []; requests = []; blocks = []; loaded = false; api.invalidateCommunity()
+                try await reload(); try await api.refresh()
             } } }
         }
     }
@@ -304,17 +436,18 @@ struct NotificationsView: View {
     }
     var body: some View {
         List {
-            if !loaded { Text("Loading notifications…") }
-            if loaded && notifications.isEmpty { Text("No notifications").foregroundStyle(.secondary) }
-            ForEach(notifications.indices, id: \.self) { i in let item = notifications[i]
-                VStack(alignment:.leading, spacing:5) {
-                    Text(text(item,"title")).font(.headline); Text(text(item,"body")); Text(text(item,"created_at")).font(.caption).foregroundStyle(.secondary)
-                    if !(item["is_read"] as? Bool ?? false) { Button("Mark as read") { api.run {
-                        _ = try await api.request("/v1/notifications/\(text(item,"id"))/read",method:"POST"); try await reload()
-                    } } }
-                }.padding(.vertical,4)
+            if !loaded {
+                if api.busy { ProgressView("Loading notifications…") }
+                else { Button("Retry loading notifications") { api.run { try await reload() } } }
             }
-        }.navigationTitle("Notifications").task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
+            if loaded && notifications.isEmpty { SWContentState(message: "No notifications") }
+            ForEach(notifications.indices, id: \.self) { i in let item = notifications[i]
+                SWNotification(title: text(item,"title"), message: text(item,"body"), timestamp: swDisplayDate(text(item,"created_at")),
+                               isRead: item["is_read"] as? Bool ?? false, busy: api.busy) {
+                    api.run { _ = try await api.request("/v1/notifications/\(text(item,"id"))/read",method:"POST"); try await reload() }
+                }.swCardRow()
+            }
+        }.swScreen().navigationTitle("Notifications").task { api.run { try await reload() } }.refreshable { await api.runAwait { try await reload() } }
     }
 }
 
@@ -326,14 +459,20 @@ struct ClubRequestsView: View {
     func reload() async throws { requests = try await api.request("/v1/clubs/\(clubID)/requests") as? [[String: Any]] ?? []; loaded = true }
     var body: some View {
         List {
-            if !loaded { Text("Loading requests…") }
-            if loaded && requests.isEmpty { Text("No membership requests").foregroundStyle(.secondary) }
-            ForEach(requests.indices, id: \.self) { i in let person = requests[i]
-                HStack { Text(text(person,"display_name")); Spacer(); Button("Approve") { api.run {
-                    _ = try await api.request("/v1/clubs/\(clubID)/members/\(text(person,"id"))/approve",method:"POST"); try await reload(); try await api.refresh()
-                } } }
+            if !loaded {
+                if api.busy { ProgressView("Loading requests…") }
+                else { Button("Retry loading requests") { api.run { try await reload() } } }
             }
-        }.navigationTitle("Membership requests").task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
+            if loaded && requests.isEmpty { SWContentState(message: "No membership requests") }
+            ForEach(requests.indices, id: \.self) { i in let person = requests[i]
+                VStack(alignment: .leading, spacing: SWTokens.spaceXs) {
+                    SWIdentity(name: text(person,"display_name"))
+                    Button("Approve") { api.run {
+                        _ = try await api.request("/v1/clubs/\(clubID)/members/\(text(person,"id"))/approve",method:"POST"); try await reload(); try await api.refresh()
+                    } }.disabled(api.busy).accessibilityLabel("Approve membership request from \(text(person,"display_name"))")
+                }.swCardRow()
+            }
+        }.swScreen().navigationTitle("Membership requests").task { api.run { try await reload() } }.refreshable { await api.runAwait { try await reload() } }
     }
 }
 
@@ -376,23 +515,18 @@ struct DraftsView: View {
     }
     var body: some View {
         List {
-            Section { Text("Drafts are stored on this device. Submit or retry while signed in; nothing is confirmed until the server responds. Posts submitted here are public.").font(.footnote) }
-            if !loaded { Text("Loading drafts…") }
-            if loaded && drafts.isEmpty { Text("No local drafts").foregroundStyle(.secondary) }
-            ForEach(drafts) { draft in
-                VStack(alignment:.leading,spacing:6) {
-                    Text(draft.content)
-                    Text(draft.state == "confirmed" ? "Published · server confirmed" : draft.state == "draft" ? "Local draft · not sent" : draft.state == "sending" ? "Submission outcome unknown · retry safely" : draft.state == "conflict" ? "Needs attention · cannot retry this operation" : "Not confirmed · retry safely")
-                        .font(.caption).foregroundStyle(.secondary)
-                    if !draft.error.isEmpty { Text(draft.error).font(.caption).foregroundStyle(.secondary) }
-                    HStack {
-                        if draft.state == "draft" { Button("Edit") { editing = draft } }
-                        if draft.state != "confirmed" && draft.state != "conflict" { Button(draft.state == "draft" ? "Submit" : "Retry") { api.run { try await send(draft) } }.disabled(api.busy) }
-                        Spacer(); Button("Remove local copy",role:.destructive) { removing = draft }
-                    }
-                }.padding(.vertical,4)
+            Section { Text("Drafts are stored on this device. Submit or retry while signed in; nothing is confirmed until the server responds. Posts submitted here are public.").font(SWType.supporting).foregroundStyle(SWTokens.textSecondary) }
+            if !loaded {
+                if api.busy { ProgressView("Loading drafts…") }
+                else { Button("Retry loading drafts") { api.run { try reload() } } }
             }
-        }.navigationTitle("Local post drafts")
+            if loaded && drafts.isEmpty { SWContentState(message: "No local drafts") }
+            ForEach(Array(drafts.enumerated()), id: \.element.id) { index, draft in
+                SWDraftRow(content: draft.content, state: draft.state, error: draft.error, position: index + 1, busy: api.busy,
+                           onEdit: { editing = draft }, onSubmit: { api.run { try await send(draft) } },
+                           onRemove: { removing = draft }).swCardRow()
+            }
+        }.buttonStyle(.borderless).swScreen().navigationTitle("Local post drafts")
         .task { api.run { try reload() } }
         .sheet(item:$editing) { draft in DraftEditView(draft:draft,onSaved:{ try reload() }) }
         .confirmationDialog("Remove the local copy? An attempted post may already have been published and will not be deleted from the server.",isPresented:Binding(get:{ removing != nil },set:{ if !$0 { removing = nil } }),titleVisibility:.visible) {
@@ -406,17 +540,22 @@ struct DraftEditView: View {
     let draft: PostDraft
     let onSaved: () throws -> Void
     @State private var content: String
+    @State private var postError: String?
     init(draft: PostDraft, onSaved: @escaping () throws -> Void) { self.draft=draft; self.onSaved=onSaved; _content=State(initialValue:draft.content) }
     var body: some View {
-        NavigationStack { Form { TextField("Post",text:$content,axis:.vertical) }
+        NavigationStack { Form { SWField(title: "Post (required)", error: postError) { TextField("Post",text:$content,axis:.vertical).onChange(of: content) { _ in postError = nil } }.swInputSurface() }.disabled(api.busy).swScreen()
             .navigationTitle("Edit local draft").toolbar {
-                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement:.confirmationAction) { Button("Save") { api.run {
+                ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() }.disabled(api.busy) }
+                ToolbarItem(placement:.confirmationAction) { Button(api.busy ? "Working…" : "Save") {
+                    if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || content.count > 3000 || content.contains("\0") {
+                        postError = "Write a post of up to 3000 characters"; return
+                    }
+                    api.run {
                     guard !content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, content.count <= 3000, !content.contains("\0") else { throw ApiError.message("Write a post of up to 3000 characters") }
                     try DraftStore().edit(scope:api.draftScope,id:draft.id,content:content); try onSaved(); dismiss()
                 } }.disabled(api.busy) }
             }
-        }
+        }.interactiveDismissDisabled(api.busy)
     }
 }
 
@@ -428,23 +567,35 @@ struct ClubTransferMembersView: View {
     @State private var members: [[String:Any]] = []
     @State private var offset = 0
     @State private var selected: [String:Any]?
-    func reload() async throws { members = try await api.request("/v1/clubs/\(clubID)/members?offset=\(offset)") as? [[String:Any]] ?? [] }
+    @State private var loaded = false
+    func loadPage(_ targetOffset: Int) async throws {
+        let result = try await api.request("/v1/clubs/\(clubID)/members?offset=\(targetOffset)") as? [[String:Any]] ?? []
+        members = result; offset = targetOffset; loaded = true
+    }
+    func reload() async throws { try await loadPage(offset) }
     var body: some View {
         List {
-            Text("Choose an active member. They must accept before ownership changes. Events keep their existing organisers; deleting an organiser can still remove their events.").font(.footnote)
-            HStack {
-                if offset > 0 { Button("Previous members") { api.run { offset -= 100; try await reload() } }.disabled(api.busy) }
-                Button("Next members") { api.run { offset += 100; try await reload() } }.disabled(api.busy || offset >= 100000)
+            Text("Choose an active member. They must accept before ownership changes. Events keep their existing organisers; deleting an organiser can still remove their events.").font(SWType.supporting).foregroundStyle(SWTokens.textSecondary)
+            VStack(alignment: .leading, spacing: SWTokens.spaceXs) {
+                if offset > 0 { Button("Previous members") { api.run { try await loadPage(offset - 100) } }.disabled(api.busy) }
+                Button("Next members") { api.run { try await loadPage(offset + 100) } }.disabled(api.busy || !loaded || offset >= 100000)
             }
+            if !loaded {
+                SWContentState(message: api.busy ? "Loading members…" : "Could not load members. Try again.", loading: api.busy, retry: { api.run { try await reload() } })
+            } else if !members.contains(where: { text($0,"id") != api.accountID }) { SWContentState(message: "No other members on this page") }
             ForEach(members.indices, id:\.self) { index in
                 let person = members[index]
                 if text(person,"id") != api.accountID {
-                    Button("Offer to \(text(person,"display_name")) (@\(text(person,"username")))") { selected = person }.disabled(api.busy)
+                    VStack(alignment: .leading, spacing: SWTokens.spaceSm) {
+                        SWIdentity(name: text(person,"display_name"), subtitle: text(person,"username").isEmpty ? "" : "@\(text(person,"username"))")
+                        Button("Offer ownership") { selected = person }.disabled(api.busy)
+                            .accessibilityLabel("Offer ownership to \(text(person,"display_name"))")
+                    }.swCardRow()
                 }
             }
-        }.navigationTitle("Offer ownership")
+        }.swScreen().navigationTitle("Offer ownership")
         .task { api.run { try await reload() } }
-        .refreshable { api.run { try await reload() } }
+        .refreshable { await api.runAwait { try await reload() } }
         .confirmationDialog("Offer ownership to \(text(selected ?? [:],"display_name"))? You remain owner until they accept.", isPresented:Binding(get:{ selected != nil },set:{ if !$0 { selected = nil } }), titleVisibility:.visible) {
             Button("Send offer") { if let person = selected { api.run {
                 _ = try await api.request("/v1/clubs/\(clubID)/ownership-offers",method:"POST",body:["candidate_id":text(person,"id")]); selected = nil
@@ -455,31 +606,31 @@ struct ClubTransferMembersView: View {
 struct ClubOwnershipOffersView: View {
     @EnvironmentObject var api: API
     @State private var offers: [[String:Any]] = []
+    @State private var loaded = false
     @State private var accepting: [String:Any]?
-    func reload() async throws { offers = try await api.request("/v1/me/ownership-offers") as? [[String:Any]] ?? [] }
+    func reload() async throws { offers = try await api.request("/v1/me/ownership-offers") as? [[String:Any]] ?? []; loaded = true }
     func act(_ offer: [String:Any], _ action: String) async throws {
         _ = try await api.request("/v1/ownership-offers/\(text(offer,"id"))/\(action)",method:"POST")
-        accepting = nil; try await reload(); try await api.refresh()
+        // The server has resolved this offer; do not leave stale decisions visible if a reload fails.
+        accepting = nil; offers = []; loaded = false
+        if action == "accept" { api.invalidateCommunity() }
+        try await reload(); try await api.refresh()
     }
     var body: some View {
         List {
-            Text("Offers need an online decision. Ownership does not transfer event organisers or prevent all deletion of content.").font(.footnote)
-            if offers.isEmpty { Text("No pending offers").foregroundStyle(.secondary) }
+            Text("Offers need an online decision. Ownership does not transfer event organisers or prevent all deletion of content.").font(SWType.supporting).foregroundStyle(SWTokens.textSecondary)
+            if !loaded {
+                if api.busy { ProgressView("Loading offers…") }
+                else { Button("Retry loading offers") { api.run { try await reload() } } }
+            } else if offers.isEmpty { SWContentState(message: "No pending offers") }
             ForEach(offers.indices,id:\.self) { index in
                 let offer = offers[index]
-                VStack(alignment:.leading) {
-                    Text(text(offer,"club_name")).font(.headline)
-                    if text(offer,"candidate_id") == api.accountID {
-                        Text("You have been invited to become owner.")
-                        HStack { Button("Review and accept") { accepting = offer }; Button("Decline") { api.run { try await act(offer,"decline") } } }.disabled(api.busy)
-                    } else {
-                        Text("Waiting for the invited member to decide.")
-                        Button("Cancel offer") { api.run { try await act(offer,"cancel") } }.disabled(api.busy)
-                    }
-                }
+                SWOwnershipOffer(clubName: text(offer,"club_name"), isCandidate: text(offer,"candidate_id") == api.accountID, busy: api.busy,
+                                 onReview: { accepting = offer }, onDecline: { api.run { try await act(offer,"decline") } },
+                                 onCancel: { api.run { try await act(offer,"cancel") } }).swCardRow()
             }
-        }.navigationTitle("Ownership offers")
-        .task { api.run { try await reload() } }.refreshable { api.run { try await reload() } }
+        }.buttonStyle(.borderless).swScreen().navigationTitle("Ownership offers")
+        .task { api.run { try await reload() } }.refreshable { await api.runAwait { try await reload() } }
         .confirmationDialog("Accept ownership of \(text(accepting ?? [:],"club_name"))? You will be responsible for managing this club.", isPresented:Binding(get:{ accepting != nil },set:{ if !$0 { accepting = nil } }),titleVisibility:.visible) {
             Button("Accept ownership") { if let offer = accepting { api.run { try await act(offer,"accept") } } }
         }
@@ -493,34 +644,35 @@ struct MyRegistrationsView: View {
     @State private var offset = 0
     @State private var loaded = false
     @State private var cancelling: [String:Any]?
-    func reload() async throws {
-        registrations = try await api.request("/v1/me/registrations?offset=\(offset)") as? [[String:Any]] ?? []
-        loaded = true
+    func loadPage(_ targetOffset: Int) async throws {
+        let result = try await api.request("/v1/me/registrations?offset=\(targetOffset)") as? [[String:Any]] ?? []
+        registrations = result; offset = targetOffset; loaded = true
     }
+    func reload() async throws { try await loadPage(offset) }
     var body: some View {
         List {
-            Text("Online server status. Some event details may be unavailable. If a request loses its connection, refresh before trying again.").font(.footnote)
-            HStack {
-                if offset > 0 { Button("Previous") { api.run { offset -= 100; try await reload() } }.disabled(api.busy) }
-                Button("Next") { api.run { offset += 100; try await reload() } }.disabled(api.busy || offset >= 100000)
+            Text("Online server status. Some event details may be unavailable. If a request loses its connection, refresh before trying again.").font(SWType.supporting).foregroundStyle(SWTokens.textSecondary)
+            VStack(alignment: .leading, spacing: SWTokens.spaceXs) {
+                if offset > 0 { Button("Previous") { api.run { try await loadPage(offset - 100) } }.disabled(api.busy || !loaded) }
+                Button("Next") { api.run { try await loadPage(offset + 100) } }.disabled(api.busy || !loaded || offset >= 100000)
             }
-            if loaded && registrations.isEmpty { Text("No registrations on this page").foregroundStyle(.secondary) }
+            if !loaded {
+                if api.busy { ProgressView("Loading registrations…") }
+                else { Button("Retry loading registrations") { api.run { try await reload() } } }
+            } else if registrations.isEmpty { SWContentState(message: "No registrations on this page") }
             ForEach(registrations.indices, id:\.self) { index in
                 let item = registrations[index]
-                VStack(alignment:.leading,spacing:6) {
-                    Text(text(item,"title")).font(.headline)
-                    if let start = item["starts_at"] as? String { Text(start).font(.caption) }
-                    Text(text(item,"status").capitalized)
-                    Button("Cancel registration",role:.destructive) { cancelling = item }.disabled(api.busy)
-                }
+                SWRegistrationRow(title: text(item,"title"), start: swDisplayDate(text(item,"starts_at")), status: text(item,"status"),
+                                  position: index + 1, busy: api.busy, onCancel: { cancelling = item }).swCardRow()
             }
-        }.navigationTitle("My registrations")
+        }.swScreen().navigationTitle("My registrations")
         .task { api.run { try await reload() } }
-        .refreshable { api.run { try await reload() } }
-        .confirmationDialog("Cancel this registration? A confirmed place may be offered to someone on the waitlist.",isPresented:Binding(get:{ cancelling != nil },set:{ if !$0 { cancelling = nil } }),titleVisibility:.visible) {
+        .refreshable { await api.runAwait { try await reload() } }
+        .confirmationDialog("Cancel registration for \(text(cancelling ?? [:],"title"))? A confirmed place may be offered to someone on the waitlist.",isPresented:Binding(get:{ cancelling != nil },set:{ if !$0 { cancelling = nil } }),titleVisibility:.visible) {
             Button("Cancel registration",role:.destructive) { if let item = cancelling { api.run {
                 _ = try await api.request("/v1/events/\(text(item,"event_id"))/registration",method:"DELETE")
-                cancelling = nil; try await reload(); try await api.refresh()
+                cancelling = nil; registrations = []; loaded = false; api.invalidateCommunity()
+                try await reload(); try await api.refresh()
             } } }
         }
     }
